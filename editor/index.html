@@ -15,6 +15,22 @@
   </div>
   <div class="toolbar-group">
     <select id="project-select" title="Proyecto o plantilla activa"></select>
+    <select id="layout-select" title="Disposición del editor">
+      <option value="hk">Layout HK</option>
+      <option value="unity">Preset Unity</option>
+      <option value="unreal">Preset Unreal</option>
+      <option value="custom">Personalizado</option>
+    </select>
+    <div class="window-menu-wrap">
+      <button id="btn-window-menu" class="btn">Ventanas ▾</button>
+      <div id="window-menu" class="window-menu" hidden>
+        <label><input type="checkbox" data-pane="left" checked> Jerarquía</label>
+        <label><input type="checkbox" data-pane="right" checked> Inspector</label>
+        <label><input type="checkbox" data-pane="content" checked> Contenido</label>
+        <label><input type="checkbox" data-pane="console" checked> Consola</label>
+        <button id="btn-save-layout" class="mini-btn">Guardar disposición actual…</button>
+      </div>
+    </div>
     <button id="btn-new-proj" class="btn">+ Nuevo</button>
     <button id="btn-open-folder" class="btn">Abrir Carpeta</button>
     <button id="btn-import-model" class="btn">Importar modelo</button>
@@ -72,6 +88,7 @@
       <ul id="entity-list" class="tree-list"></ul>
     </div>
   </aside>
+  <div id="resize-left" class="dock-resizer" role="separator" aria-orientation="vertical" aria-label="Ajustar ancho de jerarquía"></div>
 
   <!-- Área Central: Pestañas de Editor de Mapa / Script / Play -->
   <section class="center-area">
@@ -80,6 +97,7 @@
       <button class="tab" data-tab="viewport">Viewport 3D</button>
       <button class="tab" data-tab="script">Editor de Scripts</button>
       <button class="tab" data-tab="play">Vista Previa 3D</button>
+      <button class="tab" data-tab="ui">Editor UI</button>
       <span id="ps2-budget" class="budget-badge">PS2 Est.: -- tris</span>
     </nav>
 
@@ -128,6 +146,42 @@
       </div>
     </div>
 
+    <div id="tab-ui" class="tab-panel">
+      <div class="ui-designer-toolbar">
+        <strong>WIDGET DESIGNER</strong>
+        <select id="ui-screen" aria-label="Pantalla del menú">
+          <option value="mainMenu">Menú principal</option>
+          <option value="hud">HUD</option>
+          <option value="pause">Pausa</option>
+        </select>
+        <input id="ui-menu-name" type="text" value="Main Menu" aria-label="Nombre del menú">
+        <select id="ui-resolution" aria-label="Resolución de vista previa">
+          <option value="1280x720">1280 × 720</option>
+          <option value="1920x1080">1920 × 1080</option>
+          <option value="640x448">640 × 448 · PS2</option>
+        </select>
+        <button id="btn-ui-reset" class="mini-btn">Nuevo diseño</button>
+        <button id="btn-ui-save" class="mini-btn">Guardar menú</button>
+      </div>
+      <div class="ui-workbench">
+        <aside class="ui-palette">
+          <div class="dock-head">PALETA</div>
+          <button data-widget-type="panel">▰ Panel</button>
+          <button data-widget-type="text">T Texto</button>
+          <button data-widget-type="button">▣ Botón</button>
+          <button data-widget-type="progress">▰ Progreso</button>
+          <button data-widget-type="image">▧ Imagen</button>
+        </aside>
+        <div class="ui-design-area"><div id="ui-design-canvas" class="ui-design-canvas"></div></div>
+        <aside class="ui-hierarchy">
+          <div class="dock-head">JERARQUÍA UI</div>
+          <ul id="ui-widget-list" class="tree-list"></ul>
+        </aside>
+      </div>
+    </div>
+
+    <div id="resize-content" class="content-resizer" role="separator" aria-orientation="horizontal" aria-label="Ajustar alto del navegador de contenido"></div>
+
     <section class="content-browser" aria-label="Navegador de contenido">
       <div class="content-browser-bar">
         <div class="content-browser-title"><strong>NAVEGADOR DE CONTENIDO</strong><span id="content-count" class="tree-tag">0 recursos</span></div>
@@ -152,16 +206,17 @@
       <pre id="console-out"></pre>
     </footer>
   </section>
+  <div id="resize-right" class="dock-resizer" role="separator" aria-orientation="vertical" aria-label="Ajustar ancho del inspector"></div>
 
   <!-- Panel Derecho: Inspector de Propiedades -->
   <aside class="dock dock-right">
-    <div class="dock-section">
+    <div id="project-inspector" class="dock-section">
       <div class="dock-head"><span>INSPECTOR · PROYECTO</span></div>
       <label>Nombre del juego<input id="inp-proj-name" type="text"></label>
       <label>Genero<input id="inp-proj-genre" type="text"></label>
       <label>Autor<input id="inp-proj-author" type="text"></label>
     </div>
-    <div class="dock-section">
+    <div id="atmosphere-inspector" class="dock-section">
       <div class="dock-head"><span>ATMOSFERA DEL MAPA</span></div>
       <label>Nombre del mapa<input id="inp-map-name" type="text"></label>
       <div class="row-3">
@@ -171,9 +226,34 @@
       </div>
       <label>Intensidad luz (0.3 - 1.5)<input id="inp-atmo-light" type="number" step="0.05" min="0.2" max="1.6"></label>
     </div>
-    <div class="dock-section grow">
+    <div id="lighting-inspector" class="dock-section">
+      <div class="dock-head"><span>LUZ DIRECCIONAL · SOL</span></div>
+      <label>Modo de sombras
+        <select id="light-mode"><option value="realtime">Tiempo real</option><option value="baked">Precargadas · baked</option><option value="mixed">Mixto</option></select>
+      </label>
+      <div class="row-2">
+        <label>Azimut<input id="light-yaw" type="number" step="0.1" min="-3.14" max="3.14"></label>
+        <label>Elevación<input id="light-elevation" type="number" step="0.05" min="0.08" max="1.5"></label>
+      </div>
+      <div class="row-2">
+        <label>Intensidad<input id="light-intensity" type="number" step="0.05" min="0" max="3"></label>
+        <label>Luz ambiente<input id="light-ambient" type="number" step="0.05" min="0" max="1"></label>
+      </div>
+      <label>Color<input id="light-color" type="color" value="#fff1d0"></label>
+      <label class="inline-check"><input id="light-shadows" type="checkbox" checked> Proyectar sombras dinámicas</label>
+      <label>Resolución de sombra
+        <select id="light-quality"><option value="256">Baja · 256</option><option value="512">Media · 512</option><option value="1024">Alta · 1024</option></select>
+      </label>
+      <button id="btn-bake-lighting" class="mini-btn">Precocinar sombras estáticas</button>
+      <div id="lighting-status" class="muted-note">Sombras en tiempo real activas.</div>
+    </div>
+    <div id="entity-inspector-section" class="dock-section grow">
       <div class="dock-head"><span>ENTIDAD SELECCIONADA</span></div>
       <div id="entity-inspector" class="muted-note">Selecciona una entidad en la lista o en el mapa.</div>
+    </div>
+    <div id="widget-inspector-section" class="dock-section grow" hidden>
+      <div class="dock-head"><span>DETALLES DEL WIDGET</span></div>
+      <div id="widget-inspector" class="muted-note">Elegí un widget en la jerarquía o en el diseñador.</div>
     </div>
   </aside>
 </main>

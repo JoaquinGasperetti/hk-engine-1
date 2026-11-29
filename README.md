@@ -123,6 +123,13 @@ Presioná **Probar en Vivo** (o la pestaña **Vista Previa 3D**) para recorrer t
 - El **Navegador de Contenido** lista modelos, materiales y texturas del proyecto junto con las texturas del perfil. Podés buscar y filtrar recursos, seleccionar un OBJ para asignarlo a la entidad seleccionada o arrastrarlo al viewport.
 - El viewport y la vista previa jugable comparten el renderer WebGL, para que los modelos y materiales importados se vean igual en edición y durante la prueba.
 
+### Disposiciones, iluminación y editor de widgets
+- El selector **Disposición** ofrece el layout HK y presets inspirados en Unity y Unreal: jerarquía a la izquierda, viewport al centro, inspector a la derecha y contenido abajo. Arrastrá los divisores para cambiar tamaños; **Ventanas** muestra u oculta paneles y permite guardar disposiciones personalizadas en este navegador.
+- En el **Inspector · Luz direccional**, ajustá azimut, elevación, color, intensidad, ambiente y resolución de sombras. El renderer WebGL de PC proyecta sombras direccionales en tiempo real; **Mixto** combina esas sombras con oclusión estática precalculada.
+- **Precocinar sombras estáticas** guarda con el mapa una oclusión aproximada de la grilla para los pisos. Si cambiás la grilla o la dirección de la luz, el precálculo queda marcado como desactualizado y se puede volver a generar.
+- **Editor UI** permite diseñar el menú principal, el HUD y la pausa con paneles, texto, botones, barras e imágenes de referencia. Mové y redimensioná cada widget en el lienzo; editá sus propiedades desde **Detalles del Widget** y guardá el diseño dentro de `project.json`.
+- Los layouts de editor se guardan localmente por navegador. Los menús y la configuración de luz se guardan en el proyecto. La iluminación dinámica y el mapa de sombras descritos aquí corresponden al renderer WebGL de PC; el horneado de HK actual es por grilla y afecta al piso.
+
 ---
 
 ## 4. Exportar a PlayStation 2 y PC (`.exe`)

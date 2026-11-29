@@ -32,10 +32,20 @@ const HKPCRenderer = (function () {
     let initFailed = false;
     let canvas = null;
     let program = null;
+    let shadowProgram = null;
+    let shadowAttrib = null;
+    let shadowUniform = null;
+    let shadowFramebuffer = null;
+    let shadowColorTexture = null;
+    let shadowDepthBuffer = null;
+    let shadowMapSize = 0;
+    let shadowAvailable = true;
+    let shadowCacheKey = "";
     let attrib = null;
     let uniform = null;
     let whiteTexture = null;
     let worldKey = "";
+    let worldBakeRef = null;
     let worldMeshes = [];
     let editorGridMesh = null;
     let editorGridKey = "";
@@ -44,6 +54,7 @@ const HKPCRenderer = (function () {
     let assetBase = window.HK_ASSET_BASE || "";
     let drawCalls = 0;
     let triangles = 0;
+    let renderLighting = null;
 
     function compileShader(type, source) {
         const shader = gl.createShader(type);
@@ -64,6 +75,7 @@ const HKPCRenderer = (function () {
             "attribute vec2 aUv;",
             "attribute vec4 aColor;",
             "uniform mat4 uMvp;",
+            "uniform mat4 uLightMvp;",
             "uniform mat4 uView;",
             "uniform mat4 uModel;",
             "uniform mat3 uNormalMatrix;",
@@ -71,23 +83,33 @@ const HKPCRenderer = (function () {
             "varying vec2 vUv;",
             "varying vec4 vColor;",
             "varying float vDepth;",
-            "void main(){ vec4 p=vec4(aPosition,1.0); gl_Position=uMvp*p; vNormal=normalize(uNormalMatrix*aNormal); vUv=aUv; vColor=aColor; vDepth=-(uView*uModel*p).z; }"
+            "varying vec4 vShadowCoord;",
+            "void main(){ vec4 p=vec4(aPosition,1.0); gl_Position=uMvp*p; vNormal=normalize(uNormalMatrix*aNormal); vUv=aUv; vColor=aColor; vDepth=-(uView*uModel*p).z; vShadowCoord=uLightMvp*uModel*p; }"
         ].join("\n");
         const fragmentSource = [
-            "precision mediump float;",
+            "precision highp float;",
             "uniform sampler2D uTexture;",
+            "uniform sampler2D uShadowMap;",
             "uniform bool uUseTexture;",
+            "uniform bool uShadowEnabled;",
             "uniform vec4 uTint;",
             "uniform vec3 uLightDir;",
+            "uniform vec3 uLightColor;",
             "uniform vec3 uAmbient;",
             "uniform vec3 uFogColor;",
+            "uniform vec2 uShadowTexel;",
+            "uniform float uLightIntensity;",
+            "uniform float uShadowBias;",
             "uniform float uFogNear;",
             "uniform float uFogFar;",
             "varying vec3 vNormal;",
             "varying vec2 vUv;",
             "varying vec4 vColor;",
             "varying float vDepth;",
-            "void main(){ vec4 tex=uUseTexture?texture2D(uTexture,vUv):vec4(1.0); float d=max(dot(normalize(vNormal),normalize(-uLightDir)),0.0); vec3 lit=uAmbient+vec3(d*0.78); vec4 base=tex*vColor*uTint; vec3 rgb=base.rgb*lit; float fog=clamp((vDepth-uFogNear)/(uFogFar-uFogNear),0.0,1.0); gl_FragColor=vec4(mix(rgb,uFogColor,fog),base.a); }"
+            "varying vec4 vShadowCoord;",
+            "float unpackDepth(vec4 c){ return dot(c,vec4(1.0/16777216.0,1.0/65536.0,1.0/256.0,1.0)); }",
+            "float shadowVisibility(){ if(!uShadowEnabled || vShadowCoord.w<=0.0) return 1.0; vec3 p=vShadowCoord.xyz/vShadowCoord.w*0.5+0.5; if(p.x<=0.0||p.x>=1.0||p.y<=0.0||p.y>=1.0||p.z<=0.0||p.z>=1.0) return 1.0; float visible=0.0; for(int x=-1;x<=1;x++){ for(int y=-1;y<=1;y++){ vec2 uv=p.xy+vec2(float(x),float(y))*uShadowTexel; float depth=unpackDepth(texture2D(uShadowMap,uv)); visible+=p.z-uShadowBias<=depth?1.0:0.0; }} return mix(0.38,1.0,visible/9.0); }",
+            "void main(){ vec4 tex=uUseTexture?texture2D(uTexture,vUv):vec4(1.0); float d=max(dot(normalize(vNormal),normalize(-uLightDir)),0.0); float visibility=shadowVisibility(); vec3 lit=uAmbient+uLightColor*(d*uLightIntensity*visibility); vec4 base=tex*vColor*uTint; vec3 rgb=base.rgb*lit; float fog=clamp((vDepth-uFogNear)/(uFogFar-uFogNear),0.0,1.0); gl_FragColor=vec4(mix(rgb,uFogColor,fog),base.a); }"
         ].join("\n");
         const vs = compileShader(gl.VERTEX_SHADER, vertexSource);
         const fs = compileShader(gl.FRAGMENT_SHADER, fragmentSource);
@@ -98,6 +120,20 @@ const HKPCRenderer = (function () {
         gl.deleteShader(vs);
         gl.deleteShader(fs);
         if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || "WebGL link failed");
+        const depthVertex = "attribute vec3 aPosition; uniform mat4 uMvp; void main(){ gl_Position=uMvp*vec4(aPosition,1.0); }";
+        const depthFragment = [
+            "precision highp float;",
+            "vec4 packDepth(float depth){ const vec4 shift=vec4(16777216.0,65536.0,256.0,1.0); const vec4 mask=vec4(0.0,1.0/256.0,1.0/256.0,1.0/256.0); vec4 packed=fract(depth*shift); packed-=packed.xxyz*mask; return packed; }",
+            "void main(){ gl_FragColor=packDepth(gl_FragCoord.z); }"
+        ].join("\n");
+        const dvs = compileShader(gl.VERTEX_SHADER, depthVertex);
+        const dfs = compileShader(gl.FRAGMENT_SHADER, depthFragment);
+        shadowProgram = gl.createProgram();
+        gl.attachShader(shadowProgram, dvs); gl.attachShader(shadowProgram, dfs); gl.linkProgram(shadowProgram);
+        gl.deleteShader(dvs); gl.deleteShader(dfs);
+        if (!gl.getProgramParameter(shadowProgram, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(shadowProgram) || "Shadow shader link failed");
+        shadowAttrib = { position: gl.getAttribLocation(shadowProgram, "aPosition") };
+        shadowUniform = { mvp: gl.getUniformLocation(shadowProgram, "uMvp") };
         attrib = {
             position: gl.getAttribLocation(program, "aPosition"),
             normal: gl.getAttribLocation(program, "aNormal"),
@@ -106,8 +142,11 @@ const HKPCRenderer = (function () {
         };
         uniform = {
             mvp: gl.getUniformLocation(program, "uMvp"), view: gl.getUniformLocation(program, "uView"), model: gl.getUniformLocation(program, "uModel"),
+            lightMvp: gl.getUniformLocation(program, "uLightMvp"), shadowMap: gl.getUniformLocation(program, "uShadowMap"), shadowEnabled: gl.getUniformLocation(program, "uShadowEnabled"),
             normal: gl.getUniformLocation(program, "uNormalMatrix"), texture: gl.getUniformLocation(program, "uTexture"),
             useTexture: gl.getUniformLocation(program, "uUseTexture"), tint: gl.getUniformLocation(program, "uTint"), light: gl.getUniformLocation(program, "uLightDir"),
+            lightColor: gl.getUniformLocation(program, "uLightColor"), lightIntensity: gl.getUniformLocation(program, "uLightIntensity"),
+            shadowTexel: gl.getUniformLocation(program, "uShadowTexel"), shadowBias: gl.getUniformLocation(program, "uShadowBias"),
             ambient: gl.getUniformLocation(program, "uAmbient"), fogColor: gl.getUniformLocation(program, "uFogColor"),
             fogNear: gl.getUniformLocation(program, "uFogNear"), fogFar: gl.getUniformLocation(program, "uFogFar")
         };
@@ -163,19 +202,156 @@ const HKPCRenderer = (function () {
         return { buffer: buffer, count: data.length / STRIDE, texture: texturePath || "" };
     }
 
+    function orthographic(left, right, bottom, top, near, far) {
+        const out = new Float32Array(16);
+        out[0] = 2 / (right - left); out[5] = 2 / (top - bottom); out[10] = -2 / (far - near); out[15] = 1;
+        out[12] = -(right + left) / (right - left); out[13] = -(top + bottom) / (top - bottom); out[14] = -(far + near) / (far - near);
+        return out;
+    }
+
+    function hexColor(value) {
+        const match = /^#?([0-9a-f]{6})$/i.exec(String(value || "#fff1d0"));
+        if (!match) return [1, 0.94, 0.82];
+        const hex = match[1];
+        return [parseInt(hex.slice(0, 2), 16) / 255, parseInt(hex.slice(2, 4), 16) / 255, parseInt(hex.slice(4, 6), 16) / 255];
+    }
+
+    function validBake(lighting, grid) {
+        if (!lighting || (lighting.mode !== "baked" && lighting.mode !== "mixed")) return null;
+        const baked = lighting && lighting.bakedFloor;
+        if (!baked || baked.gridHash !== hashGrid(grid) || !Array.isArray(baked.values) || baked.values.length !== grid.length) return null;
+        return baked;
+    }
+
+    function ensureShadowTarget(size) {
+        if (!shadowAvailable) return false;
+        if (shadowFramebuffer && shadowMapSize === size) return true;
+        if (shadowFramebuffer) gl.deleteFramebuffer(shadowFramebuffer);
+        if (shadowColorTexture) gl.deleteTexture(shadowColorTexture);
+        if (shadowDepthBuffer) gl.deleteRenderbuffer(shadowDepthBuffer);
+        shadowFramebuffer = gl.createFramebuffer();
+        shadowColorTexture = gl.createTexture();
+        shadowDepthBuffer = gl.createRenderbuffer();
+        shadowMapSize = size;
+        shadowCacheKey = "";
+        gl.bindTexture(gl.TEXTURE_2D, shadowColorTexture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, shadowDepthBuffer);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, size, size);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFramebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, shadowColorTexture, 0);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, shadowDepthBuffer);
+        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (!complete) { shadowAvailable = false; return false; }
+        return true;
+    }
+
+    function drawShadowMesh(mesh, model, lightViewProjection) {
+        if (!mesh || !mesh.buffer || mesh.primitive === gl.LINES || mesh.castsShadow === false) return;
+        gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
+        gl.enableVertexAttribArray(shadowAttrib.position);
+        gl.vertexAttribPointer(shadowAttrib.position, 3, gl.FLOAT, false, STRIDE * 4, 0);
+        gl.uniformMatrix4fv(shadowUniform.mvp, false, matrixMultiply(lightViewProjection, model));
+        gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+    }
+
+    function renderShadowMap(lightViewProjection, entities) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFramebuffer);
+        gl.viewport(0, 0, shadowMapSize, shadowMapSize);
+        gl.clearColor(1, 1, 1, 1);
+        gl.clearDepth(1);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.useProgram(shadowProgram);
+        const identity = matrixIdentity();
+        for (let i = 0; i < worldMeshes.length; i++) drawShadowMesh(worldMeshes[i], identity, lightViewProjection);
+        const cube = makeCube();
+        for (let i = 0; i < (entities || []).length; i++) {
+            const entity = entities[i];
+            if (entity.taken) continue;
+            const model = entity.model ? getModel(entity.model) : null;
+            const scale = Number(entity.modelScale) > 0 ? Number(entity.modelScale) : 0.55;
+            const position = [entity.x * CELL, Number(entity.modelY) || 0, entity.y * CELL];
+            const transform = modelMatrix(position, Number(entity.rotationY) || 0, model && model.length ? { x: scale, y: scale, z: scale } : { x: 0.68, y: 1.12, z: 0.68 });
+            if (model && model.length) {
+                for (let mi = 0; mi < model.length; mi++) drawShadowMesh(model[mi], transform, lightViewProjection);
+            } else drawShadowMesh(cube, transform, lightViewProjection);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
+    function makeShadowCacheKey(grid, yaw, elevation, size, entities) {
+        const parts = [hashGrid(grid), yaw.toFixed(4), elevation.toFixed(4), size];
+        for (let i = 0; i < (entities || []).length; i++) {
+            const entity = entities[i];
+            parts.push(
+                entity.taken ? "1" : "0", entity.model || "", entity.x, entity.y,
+                Number(entity.modelY) || 0, Number(entity.modelScale) || 0.55, Number(entity.rotationY) || 0
+            );
+        }
+        return parts.join("|");
+    }
+
+    function prepareLighting(lighting, grid, entities, editor) {
+        const source = lighting || {};
+        const yaw = Number(source.yaw);
+        const elevationValue = Number(source.elevation);
+        const elevation = Math.max(0.08, Math.min(1.5, Number.isFinite(elevationValue) ? elevationValue : 0.85));
+        const azimuth = Number.isFinite(yaw) ? yaw : 0.72;
+        const cosElevation = Math.cos(elevation);
+        const direction = [Math.cos(azimuth) * cosElevation, -Math.sin(elevation), Math.sin(azimuth) * cosElevation];
+        const rows = grid.length, cols = grid[0] ? grid[0].length : 0;
+        const radius = Math.max(rows, cols) * CELL * 0.78 + 2;
+        const center = [cols * CELL * 0.5, WALL_H * 0.48, rows * CELL * 0.5];
+        const eye = [center[0] - direction[0] * radius * 1.55, center[1] - direction[1] * radius * 1.55, center[2] - direction[2] * radius * 1.55];
+        const lightView = lookAt(eye, center);
+        const lightProjection = orthographic(-radius, radius, -radius, radius, 0.1, radius * 3.2);
+        const lightViewProjection = matrixMultiply(lightProjection, lightView);
+        const shadowSize = [256, 512, 1024].includes(Number(source.shadowResolution)) ? Number(source.shadowResolution) : 512;
+        const wantsShadows = source.shadows !== false && source.mode !== "baked";
+        const shadows = wantsShadows && ensureShadowTarget(shadowSize);
+        if (shadows) {
+            const nextShadowKey = makeShadowCacheKey(grid, azimuth, elevation, shadowSize, entities);
+            if (nextShadowKey !== shadowCacheKey) {
+                renderShadowMap(lightViewProjection, entities);
+                shadowCacheKey = nextShadowKey;
+            }
+        }
+        const color = hexColor(source.color);
+        const intensityValue = Number(source.intensity), ambientValue = Number(source.ambient);
+        return {
+            direction: direction,
+            color: color,
+            intensity: Math.max(0, Math.min(3, Number.isFinite(intensityValue) ? intensityValue : 1.0)),
+            ambient: Math.max(0, Math.min(1, Number.isFinite(ambientValue) ? ambientValue : (editor ? 0.46 : 0.32))),
+            mode: source.mode || "realtime",
+            shadows: shadows,
+            lightViewProjection: lightViewProjection,
+            shadowSize: shadowSize,
+            shadowBias: 0.0025
+        };
+    }
+
     function releaseMeshes(meshes) {
         for (let i = 0; i < meshes.length; i++) if (meshes[i].buffer) gl.deleteBuffer(meshes[i].buffer);
     }
 
-    function buildWorld(grid, includeCeiling) {
+    function buildWorld(grid, includeCeiling, lighting) {
         if (includeCeiling === undefined) includeCeiling = true;
+        const baked = validBake(lighting, grid);
         const buckets = Object.create(null);
         const h = grid.length, w = grid[0] ? grid[0].length : 0;
         for (let y = 0; y < h; y++) {
             for (let x = 0; x < w; x++) {
                 if (grid[y][x] !== 0) continue;
                 const x0 = x * CELL, x1 = (x + 1) * CELL, z0 = y * CELL, z1 = (y + 1) * CELL;
-                addWorldMesh(buckets, "floor", [[x0, 0, z0], [x0, 0, z1], [x1, 0, z1], [x1, 0, z0]], [0, 1, 0], tileColors[0], 1);
+                const factor = baked && baked.values[y] && Number.isFinite(Number(baked.values[y][x])) ? Math.max(0.25, Math.min(1, Number(baked.values[y][x]))) : 1;
+                const floorColor = [tileColors[0][0] * factor, tileColors[0][1] * factor, tileColors[0][2] * factor, 1];
+                addWorldMesh(buckets, "floor", [[x0, 0, z0], [x0, 0, z1], [x1, 0, z1], [x1, 0, z0]], [0, 1, 0], floorColor, 1);
                 if (includeCeiling) addWorldMesh(buckets, "ceiling", [[x0, WALL_H, z0], [x0, WALL_H, z1], [x1, WALL_H, z1], [x1, WALL_H, z0]], [0, -1, 0], tileColors[0], 1);
             }
         }
@@ -197,7 +373,7 @@ const HKPCRenderer = (function () {
         for (const key in buckets) {
             const textureKey = key === "floor" || key === "ceiling" ? key : Number(key.slice(4));
             const mesh = makeGpuMesh(buckets[key], tileTextures[textureKey]);
-            if (mesh) meshes.push(mesh);
+            if (mesh) { mesh.castsShadow = key.indexOf("wall") === 0; meshes.push(mesh); }
         }
         return meshes;
     }
@@ -427,6 +603,7 @@ const HKPCRenderer = (function () {
 
     function bindMesh(mesh, model, view, projection, fogColor, ambient, lightDir, tint) {
         if (!mesh || !mesh.buffer) return;
+        const lighting = renderLighting || { direction: lightDir || [0.35, -1.0, 0.25], color: [1, 1, 1], intensity: 0.78, ambient: 0.4, shadows: false, lightViewProjection: matrixIdentity(), shadowSize: 512, shadowBias: 0.003 };
         const mvp = matrixMultiply(projection, matrixMultiply(view, model));
         gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
         gl.enableVertexAttribArray(attrib.position); gl.vertexAttribPointer(attrib.position, 3, gl.FLOAT, false, STRIDE * 4, 0);
@@ -434,12 +611,18 @@ const HKPCRenderer = (function () {
         gl.enableVertexAttribArray(attrib.uv); gl.vertexAttribPointer(attrib.uv, 2, gl.FLOAT, false, STRIDE * 4, 6 * 4);
         gl.enableVertexAttribArray(attrib.color); gl.vertexAttribPointer(attrib.color, 4, gl.FLOAT, false, STRIDE * 4, 8 * 4);
         gl.uniformMatrix4fv(uniform.mvp, false, mvp);
+        gl.uniformMatrix4fv(uniform.lightMvp, false, lighting.lightViewProjection);
         gl.uniformMatrix4fv(uniform.view, false, view);
         gl.uniformMatrix4fv(uniform.model, false, model);
         const yaw = Math.atan2(model[8], model[0]);
         gl.uniformMatrix3fv(uniform.normal, false, normalMatrix(yaw));
-        gl.uniform3fv(uniform.light, lightDir);
-        gl.uniform3fv(uniform.ambient, ambient);
+        gl.uniform3fv(uniform.light, lighting.direction);
+        gl.uniform3fv(uniform.lightColor, lighting.color);
+        gl.uniform1f(uniform.lightIntensity, lighting.intensity * 0.78);
+        gl.uniform3fv(uniform.ambient, [lighting.ambient, lighting.ambient, lighting.ambient]);
+        gl.uniform1i(uniform.shadowEnabled, lighting.shadows ? 1 : 0);
+        gl.uniform2f(uniform.shadowTexel, 1 / lighting.shadowSize, 1 / lighting.shadowSize);
+        gl.uniform1f(uniform.shadowBias, lighting.shadowBias);
         gl.uniform3fv(uniform.fogColor, fogColor);
         gl.uniform4fv(uniform.tint, tint || [1, 1, 1, 1]);
         gl.uniform1f(uniform.fogNear, 9.0);
@@ -449,6 +632,10 @@ const HKPCRenderer = (function () {
         gl.bindTexture(gl.TEXTURE_2D, useTexture ? loadTexture(mesh.texture) : whiteTexture);
         gl.uniform1i(uniform.texture, 0);
         gl.uniform1i(uniform.useTexture, useTexture ? 1 : 0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, lighting.shadows ? shadowColorTexture : whiteTexture);
+        gl.uniform1i(uniform.shadowMap, 1);
+        gl.activeTexture(gl.TEXTURE0);
         gl.drawArrays(mesh.primitive || gl.TRIANGLES, 0, mesh.count);
         drawCalls++;
         if (mesh.primitive !== gl.LINES) triangles += mesh.count / 3;
@@ -458,10 +645,12 @@ const HKPCRenderer = (function () {
         if (!gl && !init()) return false;
         if (!scene || !scene.grid || !scene.grid.length) return false;
         const gridKey = hashGrid(scene.grid) + ":runtime";
-        if (gridKey !== worldKey) {
+        const baked = validBake(scene.lighting, scene.grid);
+        if (gridKey !== worldKey || baked !== worldBakeRef) {
             releaseMeshes(worldMeshes);
-            worldMeshes = buildWorld(scene.grid, true);
+            worldMeshes = buildWorld(scene.grid, true, scene.lighting);
             worldKey = gridKey;
+            worldBakeRef = baked;
         }
         const atmo = scene.atmosphere || { clearR: 8, clearG: 10, clearB: 16 };
         const fog = [atmo.clearR / 255, atmo.clearG / 255, atmo.clearB / 255];
@@ -480,8 +669,13 @@ const HKPCRenderer = (function () {
         gl.uniformMatrix4fv(uniform.view, false, view);
         gl.uniform1i(uniform.texture, 0);
         drawCalls = 0; triangles = 0;
-        const ambient = player.lightOn === false ? [0.16, 0.17, 0.20] : [0.37, 0.39, 0.43];
-        const lightDir = [0.35, -1.0, 0.25];
+        renderLighting = prepareLighting(scene.lighting, scene.grid, scene.entities, false);
+        if (player.lightOn === false) renderLighting.ambient *= 0.45;
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.useProgram(program);
+        gl.uniformMatrix4fv(uniform.view, false, view);
+        const ambient = [renderLighting.ambient, renderLighting.ambient, renderLighting.ambient];
+        const lightDir = renderLighting.direction;
         for (let i = 0; i < worldMeshes.length; i++) bindMesh(worldMeshes[i], identity, view, projection, fog, ambient, lightDir);
         const cube = makeCube();
         const ents = scene.entities || [];
@@ -510,10 +704,12 @@ const HKPCRenderer = (function () {
         if (!map || !map.grid || !map.grid.length) return false;
         const grid = map.grid;
         const gridKey = hashGrid(grid) + ":editor";
-        if (gridKey !== worldKey) {
+        const baked = validBake(map.lighting, grid);
+        if (gridKey !== worldKey || baked !== worldBakeRef) {
             releaseMeshes(worldMeshes);
-            worldMeshes = buildWorld(grid, false);
+            worldMeshes = buildWorld(grid, false, map.lighting);
             worldKey = gridKey;
+            worldBakeRef = baked;
         }
         const gridSizeKey = grid.length + ":" + (grid[0] ? grid[0].length : 0);
         if (gridSizeKey !== editorGridKey) {
@@ -542,8 +738,12 @@ const HKPCRenderer = (function () {
         gl.uniformMatrix4fv(uniform.view, false, view);
         gl.uniform1i(uniform.texture, 0);
         drawCalls = 0; triangles = 0;
-        const ambient = [0.49, 0.51, 0.55];
-        const lightDir = [0.35, -1.0, 0.25];
+        renderLighting = prepareLighting(map.lighting, grid, map.entities, true);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.useProgram(program);
+        gl.uniformMatrix4fv(uniform.view, false, view);
+        const ambient = [renderLighting.ambient, renderLighting.ambient, renderLighting.ambient];
+        const lightDir = renderLighting.direction;
         for (let i = 0; i < worldMeshes.length; i++) bindMesh(worldMeshes[i], identity, view, projection, fog, ambient, lightDir);
         if (editorGridMesh) bindMesh(editorGridMesh, identity, view, projection, fog, ambient, lightDir);
 
@@ -594,6 +794,7 @@ const HKPCRenderer = (function () {
         editorGridMesh = null; editorGridKey = ""; selectionMesh = null;
         worldMeshes = [];
         worldKey = "";
+        shadowCacheKey = "";
     }
 
     return { init: init, renderScene: renderScene, renderEditorScene: renderEditorScene, setAssetSources: setAssetSources, getStats: function () { return { drawCalls: drawCalls, triangles: triangles }; } };

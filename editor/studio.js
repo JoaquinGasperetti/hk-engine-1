@@ -5,6 +5,7 @@ const state = {
   projects: [],
   activeProjPath: "",
   project: null,
+  projectMode: "native",
   maps: [],
   scripts: [],
   modelAssets: [],
@@ -26,7 +27,16 @@ const state = {
   viewportDrag: null,
   viewportObserver: null,
   viewportLoopRunning: false,
-  viewportControlsBound: false
+  viewportControlsBound: false,
+  layoutDrag: null,
+  layoutsInitialized: false,
+  layoutControlsBound: false,
+  uiMenus: null,
+  uiScreen: "mainMenu",
+  uiSelectedId: "",
+  uiDrag: null,
+  uiControlsBound: false,
+  lightingControlsBound: false
 };
 
 const PALETTE = [
@@ -46,6 +56,12 @@ const PALETTE = [
 const TILE_COLORS = ["#121620", "#64748b", "#9a6343", "#992e36", "#22c55e", "#b5a642"];
 const ENT_COLORS  = { item: "#f59e0b", switch: "#14b8a6", npc: "#38bdf8", enemy: "#ef4444" };
 
+const LAYOUT_PRESETS = {
+  hk: { left: 230, right: 270, content: 166, console: 118, panes: { left: true, right: true, content: true, console: true }, tab: "map" },
+  unity: { left: 265, right: 305, content: 190, console: 105, panes: { left: true, right: true, content: true, console: true }, tab: "viewport" },
+  unreal: { left: 285, right: 325, content: 235, console: 94, panes: { left: true, right: true, content: true, console: true }, tab: "viewport" }
+};
+
 function log(msg) {
   const out = document.getElementById("console-out");
   const ts = new Date().toLocaleTimeString();
@@ -55,6 +71,156 @@ function log(msg) {
 
 function escapeHtml(value) {
   return String(value == null ? "" : value).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[ch]);
+}
+
+function currentLayoutConfig() {
+  const workspace = document.querySelector(".workspace");
+  const rootStyle = getComputedStyle(workspace);
+  const width = (property, fallback) => parseInt(rootStyle.getPropertyValue(property), 10) || fallback;
+  return {
+    left: width("--left-dock-width", 230),
+    right: width("--right-dock-width", 270),
+    content: parseInt(document.querySelector(".content-browser").style.height, 10) || 166,
+    console: parseInt(document.querySelector(".console-dock").style.height, 10) || 118,
+    panes: {
+      left: !workspace.classList.contains("hide-left"),
+      right: !workspace.classList.contains("hide-right"),
+      content: !workspace.classList.contains("hide-content"),
+      console: !workspace.classList.contains("hide-console")
+    },
+    tab: state.activeTab || "map"
+  };
+}
+
+function applyLayoutConfig(config, layoutId) {
+  if (!config) return;
+  const workspace = document.querySelector(".workspace");
+  workspace.style.setProperty("--left-dock-width", `${Math.max(165, Math.min(420, Number(config.left) || 230))}px`);
+  workspace.style.setProperty("--right-dock-width", `${Math.max(210, Math.min(440, Number(config.right) || 270))}px`);
+  document.querySelector(".content-browser").style.height = `${Math.max(120, Math.min(420, Number(config.content) || 166))}px`;
+  document.querySelector(".console-dock").style.height = `${Math.max(64, Math.min(300, Number(config.console) || 118))}px`;
+  const panes = config.panes || {};
+  workspace.classList.toggle("hide-left", panes.left === false);
+  workspace.classList.toggle("hide-right", panes.right === false);
+  workspace.classList.toggle("hide-content", panes.content === false);
+  workspace.classList.toggle("hide-console", panes.console === false);
+  document.querySelectorAll("[data-pane]").forEach(input => { input.checked = panes[input.dataset.pane] !== false; });
+  if (config.tab && document.getElementById(`tab-${config.tab}`)) switchTab(config.tab);
+  const select = document.getElementById("layout-select");
+  if (select && layoutId) select.value = layoutId;
+  localStorage.setItem("hk_editor_layout", layoutId || "custom");
+  localStorage.setItem("hk_editor_layout_state", JSON.stringify(currentLayoutConfig()));
+}
+
+function listSavedLayouts() {
+  try { return JSON.parse(localStorage.getItem("hk_editor_saved_layouts") || "[]"); }
+  catch (_) { return []; }
+}
+
+function populateLayoutOptions() {
+  const select = document.getElementById("layout-select");
+  select.querySelectorAll("option[data-saved-layout]").forEach(option => option.remove());
+  listSavedLayouts().forEach(layout => {
+    const option = document.createElement("option");
+    option.value = `saved:${layout.id}`;
+    option.textContent = layout.name;
+    option.dataset.savedLayout = "true";
+    select.appendChild(option);
+  });
+}
+
+function saveNamedLayout() {
+  const name = prompt("Nombre para esta disposición:", "Mi layout");
+  if (!name || !name.trim()) return;
+  const layouts = listSavedLayouts();
+  const item = { id: `layout-${Date.now()}`, name: name.trim(), config: currentLayoutConfig() };
+  layouts.push(item);
+  localStorage.setItem("hk_editor_saved_layouts", JSON.stringify(layouts));
+  populateLayoutOptions();
+  const select = document.getElementById("layout-select");
+  select.value = `saved:${item.id}`;
+  localStorage.setItem("hk_editor_layout", select.value);
+  localStorage.setItem("hk_editor_layout_state", JSON.stringify(item.config));
+  log(`Disposición guardada: ${item.name}`);
+}
+
+function initializeLayouts() {
+  populateLayoutOptions();
+  if (state.layoutsInitialized) return;
+  state.layoutsInitialized = true;
+  const select = document.getElementById("layout-select");
+  select.addEventListener("change", () => {
+    const id = select.value;
+    if (id.startsWith("saved:")) {
+      const saved = listSavedLayouts().find(layout => `saved:${layout.id}` === id);
+      if (saved) applyLayoutConfig(saved.config, id);
+    } else if (id === "custom") {
+      try { applyLayoutConfig(JSON.parse(localStorage.getItem("hk_editor_layout_state") || "{}"), "custom"); }
+      catch (_) { applyLayoutConfig(LAYOUT_PRESETS.hk, "hk"); }
+    } else applyLayoutConfig(LAYOUT_PRESETS[id], id);
+  });
+  const active = localStorage.getItem("hk_editor_layout") || "hk";
+  if (active.startsWith("saved:")) {
+    const saved = listSavedLayouts().find(layout => `saved:${layout.id}` === active);
+    if (saved) applyLayoutConfig(saved.config, active);
+    else applyLayoutConfig(LAYOUT_PRESETS.hk, "hk");
+  } else if (active === "custom") {
+    try { applyLayoutConfig(JSON.parse(localStorage.getItem("hk_editor_layout_state") || "{}"), "custom"); }
+    catch (_) { applyLayoutConfig(LAYOUT_PRESETS.hk, "hk"); }
+  } else applyLayoutConfig(LAYOUT_PRESETS[active] || LAYOUT_PRESETS.hk, LAYOUT_PRESETS[active] ? active : "hk");
+
+  document.getElementById("btn-window-menu").onclick = () => {
+    const menu = document.getElementById("window-menu");
+    menu.hidden = !menu.hidden;
+  };
+  document.getElementById("btn-save-layout").onclick = saveNamedLayout;
+  document.querySelectorAll("[data-pane]").forEach(input => input.addEventListener("change", () => {
+    const workspace = document.querySelector(".workspace");
+    const pane = input.dataset.pane;
+    workspace.classList.toggle(`hide-${pane}`, !input.checked);
+    localStorage.setItem("hk_editor_layout", "custom");
+    document.getElementById("layout-select").value = "custom";
+    localStorage.setItem("hk_editor_layout_state", JSON.stringify(currentLayoutConfig()));
+  }));
+  document.addEventListener("pointerdown", ev => {
+    if (!ev.target.closest(".window-menu-wrap")) document.getElementById("window-menu").hidden = true;
+  });
+}
+
+function bindLayoutResizers() {
+  if (state.layoutControlsBound) return;
+  state.layoutControlsBound = true;
+  document.querySelectorAll(".dock-resizer, .content-resizer").forEach(resizer => {
+    resizer.addEventListener("pointerdown", ev => {
+      ev.preventDefault();
+      resizer.setPointerCapture(ev.pointerId);
+      resizer.classList.add("dragging");
+      state.layoutDrag = { kind: resizer.id, startX: ev.clientX, startY: ev.clientY };
+    });
+    resizer.addEventListener("pointermove", ev => {
+      const drag = state.layoutDrag;
+      if (!drag || drag.kind !== resizer.id) return;
+      const workspace = document.querySelector(".workspace");
+      const rect = workspace.getBoundingClientRect();
+      if (drag.kind === "resize-left") {
+        workspace.style.setProperty("--left-dock-width", `${Math.max(165, Math.min(420, ev.clientX - rect.left))}px`);
+      } else if (drag.kind === "resize-right") {
+        workspace.style.setProperty("--right-dock-width", `${Math.max(210, Math.min(440, rect.right - ev.clientX))}px`);
+      } else {
+        const center = document.querySelector(".center-area").getBoundingClientRect();
+        const consoleHeight = workspace.classList.contains("hide-console") ? 0 : document.querySelector(".console-dock").getBoundingClientRect().height;
+        const contentHeight = center.bottom - ev.clientY - consoleHeight - 5;
+        document.querySelector(".content-browser").style.height = `${Math.max(120, Math.min(420, contentHeight))}px`;
+      }
+    });
+    resizer.addEventListener("pointerup", () => {
+      state.layoutDrag = null;
+      resizer.classList.remove("dragging");
+      localStorage.setItem("hk_editor_layout", "custom");
+      document.getElementById("layout-select").value = "custom";
+      localStorage.setItem("hk_editor_layout_state", JSON.stringify(currentLayoutConfig()));
+    });
+  });
 }
 
 function setTargetPlatform(platform) {
@@ -342,7 +508,355 @@ function syncInspectorFields() {
     document.getElementById("inp-atmo-g").value = a.clearG;
     document.getElementById("inp-atmo-b").value = a.clearB;
     document.getElementById("inp-atmo-light").value = a.lightMul;
+    syncLightingInspector();
   }
+}
+
+function defaultLighting() {
+  return { mode: "realtime", yaw: 0.72, elevation: 0.85, intensity: 1.0, ambient: 0.32, color: "#fff1d0", shadows: true, shadowResolution: 512, bakedFloor: null };
+}
+
+function ensureLighting() {
+  if (!state.mapData) return null;
+  if (!state.mapData.lighting) state.mapData.lighting = defaultLighting();
+  else Object.assign(state.mapData.lighting, Object.fromEntries(Object.entries(defaultLighting()).filter(([key]) => key !== "bakedFloor" && state.mapData.lighting[key] === undefined)));
+  return state.mapData.lighting;
+}
+
+function studioGridHash(grid) {
+  let hash = 2166136261;
+  for (let y = 0; y < grid.length; y++) {
+    const row = grid[y] || [];
+    hash = Math.imul(hash ^ row.length, 16777619);
+    for (let x = 0; x < row.length; x++) hash = Math.imul(hash ^ (row[x] | 0), 16777619);
+  }
+  return grid.length + ":" + hash;
+}
+
+function syncLightingInspector() {
+  const lighting = state.mapData && state.mapData.lighting || defaultLighting();
+  document.getElementById("light-mode").value = lighting.mode || "realtime";
+  document.getElementById("light-yaw").value = lighting.yaw === undefined ? 0.72 : lighting.yaw;
+  document.getElementById("light-elevation").value = lighting.elevation === undefined ? 0.85 : lighting.elevation;
+  document.getElementById("light-intensity").value = lighting.intensity === undefined ? 1 : lighting.intensity;
+  document.getElementById("light-ambient").value = lighting.ambient === undefined ? 0.32 : lighting.ambient;
+  document.getElementById("light-color").value = lighting.color || "#fff1d0";
+  document.getElementById("light-shadows").checked = lighting.shadows !== false;
+  document.getElementById("light-quality").value = String(lighting.shadowResolution || 512);
+  const bake = lighting.bakedFloor;
+  const valid = bake && state.mapData && bake.gridHash === studioGridHash(state.mapData.grid);
+  const status = document.getElementById("lighting-status");
+  if (lighting.mode === "baked") status.textContent = valid ? "Sombras estáticas precalculadas para esta grilla." : "Las sombras precalculadas faltan o quedaron desactualizadas.";
+  else if (lighting.mode === "mixed") status.textContent = valid ? "Sombras dinámicas y sombras estáticas precalculadas." : "Sombras dinámicas activas; precociná para sumar oclusión estática.";
+  else status.textContent = lighting.shadows === false ? "Luz directa activa, sombras desactivadas." : "Mapa de sombras direccional actualizado en tiempo real.";
+}
+
+function bakeMapShadows() {
+  if (!state.mapData) return;
+  const lighting = ensureLighting();
+  const yawValue = Number(lighting.yaw), elevationValue = Number(lighting.elevation);
+  const yaw = Number.isFinite(yawValue) ? yawValue : 0.72;
+  const elevation = Math.max(0.08, Math.min(1.5, Number.isFinite(elevationValue) ? elevationValue : 0.85));
+  const dx = -Math.cos(yaw), dz = -Math.sin(yaw);
+  const grid = state.mapData.grid;
+  const rows = grid.length, cols = grid[0].length;
+  const maxDistance = Math.max(rows, cols) + 2;
+  const probes = [[-0.24, -0.24], [0.24, -0.24], [-0.24, 0.24], [0.24, 0.24]];
+  const verticalRise = Math.tan(elevation) * 2;
+  const values = grid.map((row, y) => row.map((tile, x) => {
+    if (tile !== 0) return 1;
+    let occluded = 0;
+    for (let p = 0; p < probes.length; p++) {
+      let blocked = false;
+      for (let distance = 0.3; distance < maxDistance; distance += 0.3) {
+        const gx = Math.floor(x + 0.5 + probes[p][0] + dx * distance);
+        const gy = Math.floor(y + 0.5 + probes[p][1] + dz * distance);
+        if (gy < 0 || gy >= rows || gx < 0 || gx >= cols) break;
+        if (grid[gy][gx] > 0 && distance * verticalRise < 2.6) { blocked = true; break; }
+      }
+      if (blocked) occluded++;
+    }
+    return Math.max(0.35, 1 - occluded / probes.length * 0.65);
+  }));
+  lighting.bakedFloor = { gridHash: studioGridHash(grid), values, yaw, elevation };
+  if (lighting.mode === "realtime") lighting.mode = "baked";
+  syncLightingInspector();
+  log("Sombras de la grilla precalculadas y guardadas con el mapa.");
+}
+
+function bindLightingInspector() {
+  if (state.lightingControlsBound) return;
+  state.lightingControlsBound = true;
+  const controls = ["light-mode", "light-yaw", "light-elevation", "light-intensity", "light-ambient", "light-color", "light-shadows", "light-quality"];
+  controls.forEach(id => {
+    const el = document.getElementById(id);
+    el.addEventListener("input", () => {
+      const lighting = ensureLighting();
+      if (!lighting) return;
+      if (id === "light-mode") lighting.mode = el.value;
+      else if (id === "light-yaw") { lighting.yaw = Number(el.value); lighting.bakedFloor = null; }
+      else if (id === "light-elevation") { lighting.elevation = Number(el.value); lighting.bakedFloor = null; }
+      else if (id === "light-intensity") lighting.intensity = Number(el.value);
+      else if (id === "light-ambient") lighting.ambient = Number(el.value);
+      else if (id === "light-color") lighting.color = el.value;
+      else if (id === "light-shadows") lighting.shadows = el.checked;
+      else if (id === "light-quality") lighting.shadowResolution = Number(el.value);
+      syncLightingInspector();
+    });
+    el.addEventListener("change", () => {
+      const lighting = state.mapData && state.mapData.lighting;
+      if (lighting && lighting.mode === "baked" && !lighting.bakedFloor) syncLightingInspector();
+    });
+  });
+}
+
+function defaultWidgetMenu(screen) {
+  const title = state.project && state.project.name || "HK GAME";
+  const base = { width: 1280, height: 720, name: screen === "hud" ? "HUD" : screen === "pause" ? "Pause Menu" : "Main Menu" };
+  if (screen === "hud") return { ...base, widgets: [
+    { id: "hud-panel", type: "panel", name: "Barra superior", x: 24, y: 18, width: 440, height: 56, background: "#08111ddd", color: "#ffffff", text: "" },
+    { id: "hud-title", type: "text", name: "Nombre de nivel", x: 44, y: 28, width: 250, height: 34, background: "#00000000", color: "#ffe08a", text: "NIVEL" },
+    { id: "hud-progress", type: "progress", name: "Energía", x: 900, y: 30, width: 300, height: 28, background: "#182633", color: "#ffffff", text: "ENERGÍA", value: 0.72 }
+  ] };
+  if (screen === "pause") return { ...base, widgets: [
+    { id: "pause-bg", type: "panel", name: "Fondo", x: 0, y: 0, width: 1280, height: 720, background: "#07101df2", color: "#ffffff", text: "" },
+    { id: "pause-title", type: "text", name: "Título", x: 430, y: 230, width: 420, height: 88, background: "#00000000", color: "#ffffff", text: "PAUSA" },
+    { id: "pause-resume", type: "button", name: "Continuar", x: 490, y: 355, width: 300, height: 68, background: "#126b62", color: "#ffffff", text: "CONTINUAR" }
+  ] };
+  return { ...base, widgets: [
+    { id: "menu-bg", type: "panel", name: "Fondo", x: 0, y: 0, width: 1280, height: 720, background: "#07101de8", color: "#ffffff", text: "" },
+    { id: "menu-title", type: "text", name: "Título", x: 72, y: 84, width: 620, height: 100, background: "#00000000", color: "#f3f5f9", text: title, fontSize: 64 },
+    { id: "menu-subtitle", type: "text", name: "Subtítulo", x: 82, y: 185, width: 560, height: 48, background: "#00000000", color: "#57d7d1", text: "HK ENTERTAINMENT" },
+    { id: "menu-start", type: "button", name: "Iniciar", x: 82, y: 278, width: 320, height: 70, background: "#126b62", color: "#ffffff", text: "INICIAR JUEGO", action: "start" }
+  ] };
+}
+
+function ensureUIMenus() {
+  if (!state.project) return;
+  const saved = state.project.ui && state.project.ui.menus || {};
+  state.uiMenus = {
+    mainMenu: saved.mainMenu || defaultWidgetMenu("mainMenu"),
+    hud: saved.hud || defaultWidgetMenu("hud"),
+    pause: saved.pause || defaultWidgetMenu("pause")
+  };
+}
+
+function currentUIMenu() {
+  if (!state.uiMenus) ensureUIMenus();
+  return state.uiMenus && state.uiMenus[state.uiScreen];
+}
+
+function addUIWidget(type) {
+  const menu = currentUIMenu();
+  if (!menu) return;
+  const presets = {
+    panel: { name: "Panel", width: 380, height: 180, background: "#18222dcc", color: "#ffffff", text: "" },
+    text: { name: "Texto", width: 360, height: 72, background: "#00000000", color: "#ffffff", text: "Nuevo texto", fontSize: 32 },
+    button: { name: "Botón", width: 260, height: 62, background: "#126b62", color: "#ffffff", text: "NUEVO BOTÓN", action: "start" },
+    progress: { name: "Progreso", width: 320, height: 32, background: "#192a38", color: "#ffffff", text: "PROGRESO", value: 0.6 },
+    image: { name: "Imagen", width: 240, height: 160, background: "#293949", color: "#dce9f2", text: "IMAGEN" }
+  };
+  const widget = { id: `widget-${Date.now()}`, type, x: 120, y: 120, ...presets[type] };
+  menu.widgets.push(widget);
+  state.uiSelectedId = widget.id;
+  renderUIDesigner();
+}
+
+function renderUIWidget(widget) {
+  const canvas = document.getElementById("ui-design-canvas");
+  const el = document.createElement("div");
+  el.className = "ui-widget" + (widget.id === state.uiSelectedId ? " selected" : "");
+  el.dataset.widgetId = widget.id;
+  el.dataset.type = widget.type;
+  el.style.left = `${(widget.x / currentUIMenu().width) * 100}%`;
+  el.style.top = `${(widget.y / currentUIMenu().height) * 100}%`;
+  el.style.width = `${(widget.width / currentUIMenu().width) * 100}%`;
+  el.style.height = `${(widget.height / currentUIMenu().height) * 100}%`;
+  el.style.boxSizing = "border-box";
+  el.style.background = widget.background || "transparent";
+  el.style.color = widget.color || "#ffffff";
+  el.style.fontSize = `${Math.max(8, (Number(widget.fontSize) || 18) * canvas.clientWidth / currentUIMenu().width)}px`;
+  el.style.setProperty("--progress", `${Math.max(0, Math.min(1, Number(widget.value) || 0)) * 100}%`);
+  if (widget.type === "progress") {
+    const fill = document.createElement("span"); fill.className = "ui-progress-fill";
+    el.appendChild(fill);
+  }
+  const label = document.createElement("span");
+  label.className = "ui-widget-label";
+  label.textContent = widget.type === "image" && !widget.text ? "IMAGEN" : widget.text || "";
+  el.appendChild(label);
+  el.title = `${widget.name} · ${widget.type}`;
+  if (widget.id === state.uiSelectedId) {
+    const handle = document.createElement("span");
+    handle.className = "ui-resize-handle";
+    el.appendChild(handle);
+  }
+  canvas.appendChild(el);
+}
+
+function renderUIWidgetList(menu) {
+  const list = document.getElementById("ui-widget-list");
+  list.innerHTML = "";
+  menu.widgets.forEach(widget => {
+    const li = document.createElement("li");
+    li.className = "ui-widget-list-item" + (widget.id === state.uiSelectedId ? " active" : "");
+    const name = document.createElement("span");
+    name.textContent = widget.name || widget.type;
+    const type = document.createElement("span");
+    type.className = "tree-tag";
+    type.textContent = widget.type.toUpperCase();
+    li.append(name, type);
+    li.onclick = () => { state.uiSelectedId = widget.id; renderUIDesigner(); };
+    list.appendChild(li);
+  });
+}
+
+function renderUIInspector(widget) {
+  const inspector = document.getElementById("widget-inspector");
+  if (!widget) { inspector.innerHTML = '<div class="muted-note">Elegí un widget en la jerarquía o en el diseñador.</div>'; return; }
+  inspector.innerHTML = `
+    <label>Nombre<input id="widget-name" value="${escapeHtml(widget.name || "")}"></label>
+    <label>Tipo<input value="${escapeHtml(widget.type)}" readonly></label>
+    <label>Texto / etiqueta<input id="widget-text" value="${escapeHtml(widget.text || "")}"></label>
+    <div class="row-2"><label>X<input id="widget-x" type="number" value="${widget.x}"></label><label>Y<input id="widget-y" type="number" value="${widget.y}"></label></div>
+    <div class="row-2"><label>Ancho<input id="widget-width" type="number" min="1" value="${widget.width}"></label><label>Alto<input id="widget-height" type="number" min="1" value="${widget.height}"></label></div>
+    <div class="row-2"><label>Fondo<input id="widget-background" type="color" value="${/^#[0-9a-f]{6}$/i.test(widget.background || "") ? widget.background : "#18222d"}"></label><label>Texto<input id="widget-color" type="color" value="${/^#[0-9a-f]{6}$/i.test(widget.color || "") ? widget.color : "#ffffff"}"></label></div>
+    <label>Tamaño de texto<input id="widget-font-size" type="number" min="8" max="160" value="${Number(widget.fontSize) || 24}"></label>
+    <label>Valor de progreso<input id="widget-value" type="number" min="0" max="1" step="0.05" value="${Number(widget.value) || 0}"></label>
+    <button id="btn-widget-delete" class="mini-btn">Eliminar widget</button>
+  `;
+  const connect = (id, key, numeric, visual) => {
+    const el = document.getElementById(id);
+    const update = () => {
+      if (numeric) {
+        const value = Number(el.value);
+        if (!Number.isFinite(value)) return;
+        const menu = currentUIMenu();
+        const max = key === "x" ? menu.width - widget.width : key === "y" ? menu.height - widget.height : key === "width" ? menu.width - widget.x : key === "height" ? menu.height - widget.y : Infinity;
+        const min = key === "width" ? 24 : key === "height" ? 20 : 0;
+        widget[key] = Math.max(min, Math.min(max, value));
+        el.value = widget[key];
+      } else widget[key] = el.value;
+      if (key === "name") renderUIWidgetList(currentUIMenu());
+      if (visual) syncUIWidgetVisual(widget);
+    };
+    el.addEventListener("input", update);
+    el.addEventListener("change", update);
+  };
+  connect("widget-name", "name", false, false);
+  connect("widget-text", "text", false, true);
+  connect("widget-x", "x", true, true); connect("widget-y", "y", true, true);
+  connect("widget-width", "width", true, true); connect("widget-height", "height", true, true);
+  connect("widget-background", "background", false, true); connect("widget-color", "color", false, true);
+  connect("widget-font-size", "fontSize", true, true); connect("widget-value", "value", true, true);
+  document.getElementById("btn-widget-delete").onclick = () => {
+    const menu = currentUIMenu();
+    menu.widgets = menu.widgets.filter(item => item.id !== widget.id);
+    state.uiSelectedId = "";
+    renderUIDesigner();
+  };
+}
+
+function syncUIWidgetVisual(widget) {
+  const canvas = document.getElementById("ui-design-canvas");
+  const menu = currentUIMenu();
+  const el = Array.from(canvas.querySelectorAll(".ui-widget")).find(item => item.dataset.widgetId === widget.id);
+  if (!el || !menu) return;
+  el.style.left = `${(widget.x / menu.width) * 100}%`; el.style.top = `${(widget.y / menu.height) * 100}%`;
+  el.style.width = `${(widget.width / menu.width) * 100}%`; el.style.height = `${(widget.height / menu.height) * 100}%`;
+  el.style.boxSizing = "border-box";
+  el.style.background = widget.background || "transparent"; el.style.color = widget.color || "#ffffff";
+  el.style.fontSize = `${Math.max(8, (Number(widget.fontSize) || 18) * canvas.clientWidth / menu.width)}px`;
+  el.style.setProperty("--progress", `${Math.max(0, Math.min(1, Number(widget.value) || 0)) * 100}%`);
+  const label = el.querySelector(".ui-widget-label");
+  if (label) label.textContent = widget.type === "image" && !widget.text ? "IMAGEN" : widget.text || "";
+  if (widget.id === state.uiSelectedId) {
+    if (!el.querySelector(".ui-resize-handle")) {
+      const handle = document.createElement("span");
+      handle.className = "ui-resize-handle";
+      el.appendChild(handle);
+    }
+  }
+}
+
+function renderUIDesigner() {
+  const menu = currentUIMenu();
+  if (!menu) return;
+  document.getElementById("ui-screen").value = state.uiScreen;
+  document.getElementById("ui-menu-name").value = menu.name || "Menu";
+  const canvas = document.getElementById("ui-design-canvas");
+  canvas.dataset.resolution = `${menu.width} × ${menu.height}`;
+  canvas.style.aspectRatio = `${menu.width} / ${menu.height}`;
+  document.getElementById("ui-resolution").value = `${menu.width}x${menu.height}`;
+  canvas.innerHTML = "";
+  menu.widgets.forEach(renderUIWidget);
+  renderUIWidgetList(menu);
+  renderUIInspector(menu.widgets.find(widget => widget.id === state.uiSelectedId));
+}
+
+function saveUIDesigner() {
+  if (!state.project) { log("Abrí un proyecto para guardar la interfaz."); return; }
+  if (state.projectMode !== "native") { log("El editor de widgets guarda proyectos HK nativos."); return; }
+  const menu = currentUIMenu();
+  menu.name = document.getElementById("ui-menu-name").value || menu.name;
+  if (!state.project.ui) state.project.ui = {};
+  state.project.ui.menus = state.uiMenus;
+  saveAll().then(() => log(`Interfaz guardada: ${menu.name}`)).catch(error => log("ERROR guardando la interfaz: " + error.message));
+}
+
+function bindUIDesigner() {
+  if (state.uiControlsBound) return;
+  state.uiControlsBound = true;
+  document.querySelectorAll("[data-widget-type]").forEach(button => button.addEventListener("click", () => addUIWidget(button.dataset.widgetType)));
+  document.getElementById("ui-screen").addEventListener("change", ev => {
+    state.uiScreen = ev.target.value;
+    state.uiSelectedId = "";
+    renderUIDesigner();
+  });
+  document.getElementById("ui-menu-name").addEventListener("input", ev => { const menu = currentUIMenu(); if (menu) menu.name = ev.target.value; });
+  document.getElementById("ui-resolution").addEventListener("change", ev => {
+    const [width, height] = ev.target.value.split("x").map(Number);
+    const menu = currentUIMenu();
+    if (!menu) return;
+    menu.width = width; menu.height = height;
+    renderUIDesigner();
+  });
+  document.getElementById("btn-ui-reset").onclick = () => {
+    state.uiMenus[state.uiScreen] = defaultWidgetMenu(state.uiScreen);
+    state.uiSelectedId = "";
+    renderUIDesigner();
+  };
+  document.getElementById("btn-ui-save").onclick = saveUIDesigner;
+  const canvas = document.getElementById("ui-design-canvas");
+  canvas.addEventListener("pointerdown", ev => {
+    const item = ev.target.closest(".ui-widget");
+    if (!item) { state.uiSelectedId = ""; renderUIDesigner(); return; }
+    state.uiSelectedId = item.dataset.widgetId;
+    const widget = currentUIMenu().widgets.find(value => value.id === state.uiSelectedId);
+    const menu = currentUIMenu();
+    const rect = canvas.getBoundingClientRect();
+    canvas.setPointerCapture(ev.pointerId);
+    state.uiDrag = { id: widget.id, startX: ev.clientX, startY: ev.clientY, x: widget.x, y: widget.y, width: widget.width, height: widget.height, scaleX: menu.width / rect.width, scaleY: menu.height / rect.height, resize: !!ev.target.closest(".ui-resize-handle") };
+    renderUIDesigner();
+  });
+  canvas.addEventListener("pointermove", ev => {
+    const drag = state.uiDrag;
+    if (!drag) return;
+    const menu = currentUIMenu();
+    const widget = menu && menu.widgets.find(value => value.id === drag.id);
+    if (!widget) return;
+    const dx = (ev.clientX - drag.startX) * drag.scaleX, dy = (ev.clientY - drag.startY) * drag.scaleY;
+    if (drag.resize) {
+      widget.width = Math.max(24, Math.min(menu.width - widget.x, Math.round(drag.width + dx)));
+      widget.height = Math.max(20, Math.min(menu.height - widget.y, Math.round(drag.height + dy)));
+    } else {
+      widget.x = Math.round(Math.max(0, Math.min(menu.width - widget.width, drag.x + dx)));
+      widget.y = Math.round(Math.max(0, Math.min(menu.height - widget.height, drag.y + dy)));
+    }
+    syncUIWidgetVisual(widget);
+    ["x", "y", "width", "height"].forEach(key => { const field = document.getElementById(`widget-${key}`); if (field) field.value = widget[key]; });
+  });
+  canvas.addEventListener("pointerup", () => { state.uiDrag = null; });
 }
 
 async function loadProject(path) {
@@ -352,6 +866,10 @@ async function loadProject(path) {
   state.selectedAssetPath = "";
   const data = await api(`/api/project?path=${encodeURIComponent(path)}`);
   state.project = data.project;
+  state.projectMode = data.mode || "native";
+  state.uiScreen = "mainMenu";
+  state.uiSelectedId = "";
+  ensureUIMenus();
   state.modelAssets = data.models || [];
   if (state.project.targetPlatform === "pc" || state.project.targetPlatform === "ps2") {
     state.targetPlatform = state.project.targetPlatform;
@@ -365,6 +883,7 @@ async function loadProject(path) {
   syncInspectorFields();
   if (state.maps.length) await loadMap(state.maps[0]);
   if (state.scripts.length) await loadScript(state.scripts[0]);
+  if (state.activeTab === "ui") renderUIDesigner();
   if (state.activeTab === "viewport") await loadPreviewAssets();
   if (state.playActive) initPlayPreview();
   log(`Proyecto cargado: ${state.project.name} (${path})`);
@@ -399,6 +918,10 @@ async function saveAll() {
   state.project.targetPC = true;
   state.project.rendererProfile = state.targetPlatform === "ps2" ? "athena-vu1" : "webgl-high";
   state.project.graphicsProfile = state.targetPlatform === "ps2" ? "subsuelo04" : "pc-high";
+  if (state.uiMenus) {
+    if (!state.project.ui) state.project.ui = {};
+    state.project.ui.menus = state.uiMenus;
+  }
   state.mapData.name = document.getElementById("inp-map-name").value;
   state.mapData.atmosphere = {
     clearR: parseInt(document.getElementById("inp-atmo-r").value, 10) || 8,
@@ -425,6 +948,10 @@ function applyCanvasTool(ev) {
 
   if (state.tool.mode === "tile") {
     grid[gy][gx] = state.tool.val;
+    if (state.mapData.lighting && state.mapData.lighting.bakedFloor) {
+      state.mapData.lighting.bakedFloor = null;
+      syncLightingInspector();
+    }
     drawMapCanvas();
   } else if (!state.painting) {
     if (grid[gy][gx] !== 0) { log("Coloca entidades solo sobre celdas libres (0)."); return; }
@@ -446,6 +973,13 @@ function switchTab(name) {
   document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + name));
   state.playActive = (name === "play");
   state.activeTab = name;
+  const designingUI = name === "ui";
+  document.getElementById("project-inspector").hidden = designingUI;
+  document.getElementById("atmosphere-inspector").hidden = designingUI;
+  document.getElementById("lighting-inspector").hidden = designingUI;
+  document.getElementById("entity-inspector-section").hidden = designingUI;
+  document.getElementById("widget-inspector-section").hidden = !designingUI;
+  if (designingUI) renderUIDesigner();
   if (name === "viewport" || name === "play") mountRendererCanvas(name);
   if (state.playActive) initPlayPreview();
   if (name === "viewport") {
@@ -651,6 +1185,7 @@ function tickPlayPreview() {
       id: state.activeMapName,
       grid: grid,
       atmosphere: state.mapData.atmosphere,
+      lighting: state.mapData.lighting,
       entities: state.mapData.entities || [],
       player: { x: pl.x, y: pl.y, ang: pl.ang, eyeH: pl.crouched ? 1.04 : 1.55, lightOn: pl.lightOn }
     };
@@ -728,6 +1263,12 @@ async function boot() {
   });
   sel.onchange = () => loadProject(sel.value);
   if (state.projects.length) await loadProject(state.projects[0].path);
+
+  bindLightingInspector();
+  document.getElementById("btn-bake-lighting").onclick = bakeMapShadows;
+  bindUIDesigner();
+  initializeLayouts();
+  bindLayoutResizers();
 
   const cv = document.getElementById("map-canvas");
   cv.onmousedown = ev => { state.painting = false; applyCanvasTool(ev); state.painting = true; };
