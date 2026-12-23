@@ -22,7 +22,7 @@
             </Border>
             <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="#292e38"/>
             <Grid Grid.Column="2" Background="#0d1015">
-                <hx:Viewport3DX x:Name="SceneViewport" BackgroundColor="#10151d" IsShadowMappingEnabled="True" FXAALevel="High" ShowCoordinateSystem="True" ShowFrameRate="True" IsPanEnabled="True" IsZoomEnabled="True" IsRotationEnabled="True" EnableDpiScale="True">
+                <hx:Viewport3DX x:Name="SceneViewport" BackgroundColor="#10151d" FXAALevel="High" ShowCoordinateSystem="True" ShowFrameRate="True" IsPanEnabled="True" IsZoomEnabled="True" IsRotationEnabled="True" EnableDpiScale="True">
                     <hx:Viewport3DX.Camera><hx:PerspectiveCamera Position="14,16,22" LookDirection="-14,-12,-22" UpDirection="0,1,0" FarPlaneDistance="1000" NearPlaneDistance="0.05" FieldOfView="55"/></hx:Viewport3DX.Camera>
                     <hx:AmbientLight3D Color="#555f70"/>
                     <hx:DirectionalLight3D x:Name="SunLight" Color="#fff0d0" Direction="-0.55,-1,-0.35"/>

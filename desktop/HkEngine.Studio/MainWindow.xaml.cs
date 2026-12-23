@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Numerics;
@@ -35,6 +36,10 @@ public partial class MainWindow : Window
     private readonly HashSet<Key> _pressedKeys = [];
     private readonly DispatcherTimer _gameTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     private readonly DefaultEffectsManager _effectsManager = new();
+    private readonly Stopwatch _gameClock = new();
+    private readonly Dictionary<string, HelixToolkitScene> _modelCache = new(StringComparer.OrdinalIgnoreCase);
+    private long _lastGameTimestamp;
+    private int _appliedShadowResolution = -1;
 
     public MainWindow()
     {
@@ -47,7 +52,9 @@ public partial class MainWindow : Window
         _gameTimer.Tick += (_, _) => UpdateGame();
         Closed += (_, _) => _effectsManager.Dispose();
 
-        var defaultProject = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "templates", "fps_exploration", "project.json"));
+        var defaultProject = Path.Combine(AppContext.BaseDirectory, "templates", "fps_exploration", "project.json");
+        if (!File.Exists(defaultProject))
+            defaultProject = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "templates", "fps_exploration", "project.json"));
         if (File.Exists(defaultProject)) LoadProject(defaultProject);
         else StatusText.Text = "Abrí un project.json para empezar.";
     }
@@ -124,6 +131,12 @@ public partial class MainWindow : Window
         SceneViewport.BackgroundColor = MediaColor.FromRgb((byte)Math.Clamp(_map.Atmosphere.ClearR, 0, 255), (byte)Math.Clamp(_map.Atmosphere.ClearG, 0, 255), (byte)Math.Clamp(_map.Atmosphere.ClearB, 0, 255));
         ShadowMap.OrthoWidth = Math.Max(20, Math.Max(rows, columns) * 2.6);
         ShadowMap.Distance = Math.Max(30, Math.Max(rows, columns) * 3.5);
+        var shadowResolution = Math.Clamp(_map.Lighting.ShadowResolution, 256, 4096);
+        if (_appliedShadowResolution != shadowResolution)
+        {
+            ShadowMap.Resolution = new Size(shadowResolution, shadowResolution);
+            _appliedShadowResolution = shadowResolution;
+        }
 
         var floorBuilder = new MeshBuilder();
         var floorMat = Material("#667386", 0.78f, 0.18f);
@@ -186,13 +199,14 @@ public partial class MainWindow : Window
             AddMesh(bulb, Material(light.Color, 1f, 0.15f, emissive: true), false);
         }
 
-        var ambient = (float)Math.Clamp(_map.Lighting.Ambient, 0.02, 1.0);
+        var lightMultiplier = Math.Clamp(_map.Atmosphere.LightMul, 0, 3);
+        var ambient = (float)Math.Clamp(_map.Lighting.Ambient * lightMultiplier, 0.02, 1.0);
         var ambientLight = SceneViewport.Items.OfType<AmbientLight3D>().FirstOrDefault();
         if (ambientLight is not null) ambientLight.Color = MediaColor.FromScRgb(1, ambient, ambient, ambient);
         var yaw = _map.Lighting.Yaw;
         var elevation = Math.Clamp(_map.Lighting.Elevation, 0.08, 1.5);
         SunLight.Direction = new Vector3D(-Math.Cos(yaw) * Math.Cos(elevation), -Math.Sin(elevation), -Math.Sin(yaw) * Math.Cos(elevation));
-        SunLight.Color = ScaleColor(ParseColor(_map.Lighting.Color), _map.Lighting.Intensity);
+        SunLight.Color = ScaleColor(ParseColor(_map.Lighting.Color), _map.Lighting.Intensity * lightMultiplier);
         SceneViewport.IsShadowMappingEnabled = _map.Lighting.Shadows && _map.Lighting.Mode != "baked";
         ShadowMap.Intensity = Math.Clamp(_map.Lighting.Intensity, 0.05, 1.5);
         SunLight.Visibility = _map.Lighting.Intensity <= 0 ? Visibility.Hidden : Visibility.Visible;
@@ -211,6 +225,8 @@ public partial class MainWindow : Window
             _playerYaw = _map.Spawn.Ang;
             _playerPitch = 0;
             _pressedKeys.Clear();
+            _gameClock.Restart();
+            _lastGameTimestamp = _gameClock.ElapsedTicks;
             SceneViewport.IsRotationEnabled = false;
             SceneViewport.IsPanEnabled = false;
             SceneViewport.IsZoomEnabled = false;
@@ -255,7 +271,9 @@ public partial class MainWindow : Window
     private void UpdateGame()
     {
         if (_map is null) return;
-        const double dt = 0.016;
+        var timestamp = _gameClock.ElapsedTicks;
+        var dt = Math.Clamp((timestamp - _lastGameTimestamp) / (double)Stopwatch.Frequency, 0, 0.05);
+        _lastGameTimestamp = timestamp;
         const double speed = 3.8;
         if (_pressedKeys.Contains(Key.Left)) _playerYaw -= 1.8 * dt;
         if (_pressedKeys.Contains(Key.Right)) _playerYaw += 1.8 * dt;
@@ -279,9 +297,18 @@ public partial class MainWindow : Window
     private bool CanWalk(double x, double z)
     {
         if (_map is null) return false;
-        var gridX = (int)Math.Floor(x);
-        var gridZ = (int)Math.Floor(z);
-        return gridZ >= 0 && gridZ < _map.Grid.Count && gridX >= 0 && gridX < _map.Grid[gridZ].Count && _map.Grid[gridZ][gridX] == 0;
+        const double radius = 0.25;
+        return IsFloor(x - radius, z - radius)
+            && IsFloor(x + radius, z - radius)
+            && IsFloor(x - radius, z + radius)
+            && IsFloor(x + radius, z + radius);
+
+        bool IsFloor(double sampleX, double sampleZ)
+        {
+            var gridX = (int)Math.Floor(sampleX);
+            var gridZ = (int)Math.Floor(sampleZ);
+            return gridZ >= 0 && gridZ < _map.Grid.Count && gridX >= 0 && gridX < _map.Grid[gridZ].Count && _map.Grid[gridZ][gridX] == 0;
+        }
     }
 
     private void UpdateGameCamera()
@@ -309,16 +336,34 @@ public partial class MainWindow : Window
     {
         var root = Path.GetDirectoryName(_projectFile)!;
         var path = Path.GetFullPath(Path.Combine(root, entity.Model!.Replace('/', Path.DirectorySeparatorChar)));
-        if (!File.Exists(path)) { AddFallbackEntity(entity); return; }
+        if (!File.Exists(path))
+        {
+            StatusText.Text = $"No se encontró el modelo '{entity.Model}'. Se muestra una entidad de reemplazo.";
+            AddFallbackEntity(entity);
+            return;
+        }
         try
         {
-            var scene = new Importer().Load(path);
-            if (scene?.Root is null) { AddFallbackEntity(entity); return; }
-            var modelGroup = new SceneNodeGroupModel3D { Transform = new Transform3DGroup { Children = new Transform3DCollection { new ScaleTransform3D(entity.ModelScale, entity.ModelScale, entity.ModelScale), new TranslateTransform3D(entity.X * 2, entity.ModelY, entity.Y * 2) } } };
-            modelGroup.AddNode(scene.Root);
+            if (!_modelCache.TryGetValue(path, out var scene))
+            {
+                scene = new Importer().Load(path) ?? throw new InvalidDataException("El importador no devolvió una escena.");
+                _modelCache[path] = scene;
+            }
+            var sourceNode = scene.Root ?? throw new InvalidDataException("El archivo no contiene una escena 3D.");
+            var modelGroup = new SceneNodeGroupModel3D { Transform = new Transform3DGroup { Children = new Transform3DCollection
+            {
+                new ScaleTransform3D(entity.ModelScale, entity.ModelScale, entity.ModelScale),
+                new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), entity.RotationY)),
+                new TranslateTransform3D(entity.X * 2, entity.ModelY, entity.Y * 2)
+            } } };
+            modelGroup.AddNode(sourceNode);
             WorldGeometry.Children.Add(modelGroup);
         }
-        catch { AddFallbackEntity(entity); }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"No se pudo cargar '{Path.GetFileName(path)}': {ex.Message}. Se muestra una entidad de reemplazo.";
+            AddFallbackEntity(entity);
+        }
     }
 
     private void AddFallbackEntity(EntityDocument entity)
@@ -412,12 +457,16 @@ public partial class MainWindow : Window
     private void LightingProperty_Changed(object sender, RoutedEventArgs e)
     {
         if (_updatingInspector || _map is null) return;
+        if (!TryParseRgbHex(SunColor.Text, out var color))
+        {
+            StatusText.Text = "Color inválido. Usá un hexadecimal RGB como #fff1d0.";
+            return;
+        }
         if (double.TryParse(SunIntensity.Text, CultureInfo.InvariantCulture, out var intensity)) _map.Lighting.Intensity = Math.Clamp(intensity, 0, 3);
         if (double.TryParse(SunYaw.Text, CultureInfo.InvariantCulture, out var yaw)) _map.Lighting.Yaw = yaw;
         if (double.TryParse(SunElevation.Text, CultureInfo.InvariantCulture, out var elevation)) _map.Lighting.Elevation = Math.Clamp(elevation, 0.08, 1.5);
         if (double.TryParse(AmbientLevel.Text, CultureInfo.InvariantCulture, out var ambient)) _map.Lighting.Ambient = Math.Clamp(ambient, 0.02, 1);
-        try { if (!string.IsNullOrWhiteSpace(SunColor.Text)) _map.Lighting.Color = ColorConverter.ConvertFromString(SunColor.Text) is MediaColor c ? c.ToString() : _map.Lighting.Color; }
-        catch (FormatException) { StatusText.Text = "Color inválido. Usá formato hexadecimal, por ejemplo #fff1d0."; return; }
+        _map.Lighting.Color = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
         _map.Lighting.Shadows = DynamicShadows.IsChecked == true;
         if (!_map.Lighting.Shadows) _map.Lighting.Mode = "realtime";
         RenderScene();
@@ -457,13 +506,17 @@ public partial class MainWindow : Window
     private void PointLightProperty_Changed(object sender, RoutedEventArgs e)
     {
         if (_updatingInspector || LightList.SelectedItem is not PointLightDocument light) return;
+        if (!TryParseRgbHex(LightColor.Text, out var color))
+        {
+            StatusText.Text = "Color inválido. Usá un hexadecimal RGB como #ffbd75.";
+            return;
+        }
         if (double.TryParse(LightX.Text, CultureInfo.InvariantCulture, out var x)) light.X = x;
         if (double.TryParse(LightY.Text, CultureInfo.InvariantCulture, out var y)) light.Y = y;
         if (double.TryParse(LightZ.Text, CultureInfo.InvariantCulture, out var z)) light.Z = z;
         if (double.TryParse(LightRange.Text, CultureInfo.InvariantCulture, out var range)) light.Range = Math.Clamp(range, 0.25, 100);
         if (double.TryParse(LightIntensity.Text, CultureInfo.InvariantCulture, out var intensity)) light.Intensity = Math.Clamp(intensity, 0, 3);
-        try { if (!string.IsNullOrWhiteSpace(LightColor.Text)) light.Color = ColorConverter.ConvertFromString(LightColor.Text) is MediaColor c ? c.ToString() : light.Color; }
-        catch (FormatException) { StatusText.Text = "Color inválido. Usá formato hexadecimal, por ejemplo #ffbd75."; return; }
+        light.Color = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
         LightList.Items.Refresh();
         RenderScene();
         MarkDirty();
@@ -555,7 +608,13 @@ public partial class MainWindow : Window
     private void EntityProperty_Changed(object sender, RoutedEventArgs e)
     {
         if (_updatingInspector || EntityList.SelectedItem is not EntityDocument entity) return;
-        if (sender == EntityLabel) entity.Label = EntityLabel.Text;
+        if (sender == EntityLabel)
+        {
+            entity.Label = EntityLabel.Text;
+            EntityList.Items.Refresh();
+            MarkDirty();
+            return;
+        }
         if (sender == EntityKind && EntityKind.SelectedItem is ComboBoxItem item) entity.Kind = item.Content?.ToString() ?? "prop";
         EntityList.Items.Refresh();
         RenderScene();
@@ -564,7 +623,7 @@ public partial class MainWindow : Window
 
     private void EntityPosition_Changed(object sender, RoutedEventArgs e)
     {
-        if (EntityList.SelectedItem is not EntityDocument entity) return;
+        if (_updatingInspector || EntityList.SelectedItem is not EntityDocument entity) return;
         if (double.TryParse(EntityX.Text, CultureInfo.InvariantCulture, out var x)) entity.X = x;
         if (double.TryParse(EntityZ.Text, CultureInfo.InvariantCulture, out var z)) entity.Y = z;
         RenderScene();
@@ -588,5 +647,14 @@ public partial class MainWindow : Window
     private void UpdateStatus() => StatusText.Text = $"Mapa cargado · {_map?.Name}";
     private void Exit_Click(object sender, RoutedEventArgs e) => Close();
     private void ShowError(string title, Exception ex) => MessageBox.Show(this, ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+    private static bool TryParseRgbHex(string value, out MediaColor color)
+    {
+        color = MediaColor.FromRgb(255, 220, 175);
+        var hex = value.Trim();
+        if (hex.StartsWith('#')) hex = hex[1..];
+        if (hex.Length != 6 || !uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var rgb)) return false;
+        color = MediaColor.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+        return true;
+    }
     private sealed record MapEntry(string Name, string Path) { public override string ToString() => Name; }
 }

@@ -7,6 +7,13 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+if exist "..\templates" (
+  robocopy "..\templates" "publish\win-x64\templates" /E /NFL /NDL /NJH /NJS /NC /NS
+  if errorlevel 8 (
+    echo Fallo la copia de templates a publish\win-x64.
+    exit /b 1
+  )
+)
 echo Aplicacion lista en desktop\publish\win-x64\HkEngine.Studio.exe
 popd
 endlocal
