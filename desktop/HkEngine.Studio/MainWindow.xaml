@@ -22,15 +22,22 @@
             </Border>
             <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="#292e38"/>
             <Grid Grid.Column="2" Background="#0d1015">
-                <hx:Viewport3DX x:Name="SceneViewport" BackgroundColor="#10151d" FXAALevel="High" ShowCoordinateSystem="True" ShowFrameRate="True" IsPanEnabled="True" IsZoomEnabled="True" IsRotationEnabled="True" EnableDpiScale="True">
+                <hx:Viewport3DX x:Name="SceneViewport" BackgroundColor="#10151d" FXAALevel="High" ShowCoordinateSystem="True" ShowFrameRate="True" IsPanEnabled="True" IsZoomEnabled="True" IsRotationEnabled="True" EnableDpiScale="True" MouseDown="SceneViewport_MouseDown" MouseMove="SceneViewport_MouseMove" MouseUp="SceneViewport_MouseUp" MouseWheel="SceneViewport_MouseWheel">
                     <hx:Viewport3DX.Camera><hx:PerspectiveCamera Position="14,16,22" LookDirection="-14,-12,-22" UpDirection="0,1,0" FarPlaneDistance="1000" NearPlaneDistance="0.05" FieldOfView="55"/></hx:Viewport3DX.Camera>
                     <hx:AmbientLight3D Color="#555f70"/>
                     <hx:DirectionalLight3D x:Name="SunLight" Color="#fff0d0" Direction="-0.55,-1,-0.35"/>
                     <hx:ShadowMap3D x:Name="ShadowMap" Resolution="1024, 1024" OrthoWidth="40" Distance="60" Intensity="0.72"/>
                     <hx:GroupModel3D x:Name="WorldGeometry"/>
                 </hx:Viewport3DX>
+                <Canvas x:Name="GizmoLayer" IsHitTestVisible="False" ClipToBounds="True"/>
                 <Border x:Name="PlayHud" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="14" Padding="14,9" Background="#d9182028" CornerRadius="5" Visibility="Collapsed" IsHitTestVisible="False"><TextBlock Text="MODO PRUEBA · WASD mover · Flechas mirar · ESC volver al editor" FontSize="12" FontWeight="SemiBold"/></Border>
                 <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14" Padding="11,8" Background="#d91b2028" CornerRadius="5" IsHitTestVisible="False"><StackPanel><TextBlock x:Name="ViewportSceneName" Text="VIEWPORT 3D" FontSize="12" FontWeight="Bold"/><TextBlock Text="DirectX 11 · Shadow maps · perspectiva" FontSize="11" Foreground="#9ba5b5" Margin="0,3,0,0"/></StackPanel></Border>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14,76,0,0" Background="#d91b2028">
+                    <TextBlock Text="HERRAMIENTA" VerticalAlignment="Center" Margin="8,0,5,0" FontSize="10" Foreground="#aeb8c8"/>
+                    <ComboBox x:Name="TransformTool" Width="105" SelectedIndex="0" SelectionChanged="TransformTool_Changed" Padding="5" Background="#222a36" Foreground="#edf0f6">
+                        <ComboBoxItem Content="Mover"/><ComboBoxItem Content="Rotar"/><ComboBoxItem Content="Escalar"/>
+                    </ComboBox>
+                </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="14"><Button x:Name="PlayButton" Content="▶ Probar" Padding="12,6" Margin="0,0,7,0" Click="PlayButton_Click" Background="#16654f" Foreground="White" BorderBrush="#23886a"/><Button Content="Encuadrar" Padding="12,6" Click="FrameScene_Click" Background="#293243" Foreground="White" BorderBrush="#45516a"/></StackPanel>
             </Grid>
             <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch" Background="#292e38"/>

@@ -19,6 +19,9 @@ using Microsoft.Win32;
 using SharpDX;
 using MediaColor = System.Windows.Media.Color;
 using Vector3D = System.Windows.Media.Media3D.Vector3D;
+using Ellipse = System.Windows.Shapes.Ellipse;
+using Line = System.Windows.Shapes.Line;
+using WpfPerspectiveCamera = HelixToolkit.Wpf.SharpDX.PerspectiveCamera;
 
 namespace HkEngine.Studio;
 
@@ -40,6 +43,12 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, HelixToolkitScene> _modelCache = new(StringComparer.OrdinalIgnoreCase);
     private long _lastGameTimestamp;
     private int _appliedShadowResolution = -1;
+    private bool _gizmoDragging;
+    private Point _gizmoDragStart;
+    private double _gizmoEntityX;
+    private double _gizmoEntityY;
+    private double _gizmoRotation;
+    private double _gizmoScale;
 
     public MainWindow()
     {
@@ -175,8 +184,8 @@ public partial class MainWindow : Window
                 "enemy" => "#EB343A", "npc" => "#55D8FF", "switch" => "#25D6B1", "item" => "#FFC34D", _ => "#B7C5D9"
             };
             var shape = new MeshBuilder();
-            shape.AddBox(new Vector3((float)entity.X * 2, 0.62f, (float)entity.Y * 2), 0.72f, 1.24f, 0.72f);
-            AddMesh(shape, Material(color, 0.9f, 0.3f), true);
+            shape.AddBox(new Vector3(0, 0.62f, 0), 0.72f, 1.24f, 0.72f);
+            AddMesh(shape, Material(color, 0.9f, 0.3f), true, EntityTransform(entity, false));
         }
 
         var spawn = new MeshBuilder();
@@ -211,6 +220,7 @@ public partial class MainWindow : Window
         ShadowMap.Intensity = Math.Clamp(_map.Lighting.Intensity, 0.05, 1.5);
         SunLight.Visibility = _map.Lighting.Intensity <= 0 ? Visibility.Hidden : Visibility.Visible;
         SceneViewport.InvalidateRender();
+        UpdateGizmo();
         RenderStats.Text = $"{rows} × {columns} · {_map.Entities.Count} entidades · {_map.Lighting.PointLights.Count} luces";
     }
 
@@ -316,16 +326,18 @@ public partial class MainWindow : Window
         var camera = SceneViewport.Camera;
         if (camera is null) return;
         camera.Position = new Point3D(_playerX * 2, 1.55, _playerZ * 2);
+        camera.UpDirection = new Vector3D(0, 1, 0);
         camera.LookDirection = new Vector3D(Math.Cos(_playerYaw) * Math.Cos(_playerPitch), Math.Sin(_playerPitch), Math.Sin(_playerYaw) * Math.Cos(_playerPitch));
         SceneViewport.InvalidateRender();
     }
 
-    private void AddMesh(MeshBuilder builder, HelixToolkit.Wpf.SharpDX.Material material, bool castsShadow)
+    private void AddMesh(MeshBuilder builder, HelixToolkit.Wpf.SharpDX.Material material, bool castsShadow, Transform3D? transform = null)
     {
         var model = new MeshGeometryModel3D
         {
             Geometry = Converter.ToMeshGeometry3D(builder.ToMesh()),
             Material = material,
+            Transform = transform ?? Transform3D.Identity,
             IsThrowingShadow = castsShadow,
             IsHitTestVisible = false
         };
@@ -350,12 +362,7 @@ public partial class MainWindow : Window
                 _modelCache[path] = scene;
             }
             var sourceNode = scene.Root ?? throw new InvalidDataException("El archivo no contiene una escena 3D.");
-            var modelGroup = new SceneNodeGroupModel3D { Transform = new Transform3DGroup { Children = new Transform3DCollection
-            {
-                new ScaleTransform3D(entity.ModelScale, entity.ModelScale, entity.ModelScale),
-                new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), entity.RotationY)),
-                new TranslateTransform3D(entity.X * 2, entity.ModelY, entity.Y * 2)
-            } } };
+            var modelGroup = new SceneNodeGroupModel3D { Transform = EntityTransform(entity, true) };
             modelGroup.AddNode(sourceNode);
             WorldGeometry.Children.Add(modelGroup);
         }
@@ -369,8 +376,174 @@ public partial class MainWindow : Window
     private void AddFallbackEntity(EntityDocument entity)
     {
         var builder = new MeshBuilder();
-        builder.AddBox(new Vector3((float)entity.X * 2, 0.62f, (float)entity.Y * 2), 0.72f, 1.24f, 0.72f);
-        AddMesh(builder, Material("#b7c5d9", 0.9f, 0.3f), true);
+        builder.AddBox(new Vector3(0, 0.62f, 0), 0.72f, 1.24f, 0.72f);
+        AddMesh(builder, Material("#b7c5d9", 0.9f, 0.3f), true, EntityTransform(entity, false));
+    }
+
+    private static Transform3DGroup EntityTransform(EntityDocument entity, bool importedModel)
+    {
+        var scale = importedModel ? entity.ModelScale : entity.ModelScale / 0.55;
+        return new Transform3DGroup { Children = new Transform3DCollection
+        {
+            new ScaleTransform3D(scale, scale, scale),
+            new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), entity.RotationY)),
+            new TranslateTransform3D(entity.X * 2, entity.ModelY, entity.Y * 2)
+        } };
+    }
+
+    private void TransformTool_Changed(object sender, SelectionChangedEventArgs e) => UpdateGizmo();
+
+    private void UpdateGizmo()
+    {
+        if (GizmoLayer is null || EntityList is null || TransformTool is null) return;
+        GizmoLayer.Children.Clear();
+        if (_playing || EntityList.SelectedItem is not EntityDocument entity || !TryProjectEntity(entity, out var origin)) return;
+        const double size = 42;
+        if (TransformTool.SelectedIndex == 1)
+        {
+            var ring = new Ellipse { Width = size * 1.55, Height = size * 1.55, Stroke = Brushes.Gold, StrokeThickness = 2, Fill = Brushes.Transparent, Opacity = 0.95, IsHitTestVisible = false };
+            Canvas.SetLeft(ring, origin.X - ring.Width / 2);
+            Canvas.SetTop(ring, origin.Y - ring.Height / 2);
+            GizmoLayer.Children.Add(ring);
+            return;
+        }
+        AddGizmoLine(origin, new Point(origin.X + size, origin.Y), Brushes.OrangeRed, 3);
+        AddGizmoLine(origin, new Point(origin.X, origin.Y - size), Brushes.LimeGreen, 3);
+        AddGizmoLine(origin, new Point(origin.X - size * 0.62, origin.Y + size * 0.62), Brushes.DodgerBlue, 3);
+        AddGizmoDot(origin, Brushes.White, 7);
+        AddGizmoDot(new Point(origin.X + size, origin.Y), Brushes.OrangeRed, 9);
+        AddGizmoDot(new Point(origin.X, origin.Y - size), Brushes.LimeGreen, 9);
+        AddGizmoDot(new Point(origin.X - size * 0.62, origin.Y + size * 0.62), Brushes.DodgerBlue, 9);
+    }
+
+    private void AddGizmoLine(Point start, Point end, Brush brush, double width) => GizmoLayer.Children.Add(new Line { X1 = start.X, Y1 = start.Y, X2 = end.X, Y2 = end.Y, Stroke = brush, StrokeThickness = width, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, IsHitTestVisible = false });
+
+    private void AddGizmoDot(Point center, Brush brush, double diameter)
+    {
+        var dot = new Ellipse { Width = diameter, Height = diameter, Fill = brush, Stroke = Brushes.Black, StrokeThickness = 1, IsHitTestVisible = false };
+        Canvas.SetLeft(dot, center.X - diameter / 2);
+        Canvas.SetTop(dot, center.Y - diameter / 2);
+        GizmoLayer.Children.Add(dot);
+    }
+
+    private bool TryProjectEntity(EntityDocument entity, out Point point)
+    {
+        point = default;
+        if (SceneViewport.Camera is not WpfPerspectiveCamera camera || SceneViewport.ActualWidth <= 0 || SceneViewport.ActualHeight <= 0) return false;
+        var look = camera.LookDirection;
+        if (look.LengthSquared < 1e-8) return false;
+        look.Normalize();
+        var up = camera.UpDirection;
+        if (up.LengthSquared < 1e-8) up = new Vector3D(0, 1, 0);
+        up.Normalize();
+        var right = Vector3D.CrossProduct(look, up);
+        if (right.LengthSquared < 1e-8) return false;
+        right.Normalize();
+        var screenUp = Vector3D.CrossProduct(right, look);
+        var center = new Point3D(entity.X * 2, entity.ModelY + 0.75, entity.Y * 2);
+        var relative = center - camera.Position;
+        var depth = Vector3D.DotProduct(relative, look);
+        if (depth <= 0.05) return false;
+        var focal = SceneViewport.ActualHeight / (2 * Math.Tan(camera.FieldOfView * Math.PI / 360));
+        point = new Point(SceneViewport.ActualWidth / 2 + Vector3D.DotProduct(relative, right) * focal / depth,
+            SceneViewport.ActualHeight / 2 - Vector3D.DotProduct(relative, screenUp) * focal / depth);
+        return point.X >= -55 && point.X <= SceneViewport.ActualWidth + 55 && point.Y >= -55 && point.Y <= SceneViewport.ActualHeight + 55;
+    }
+
+    private void SceneViewport_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_playing || _map is null || e.ChangedButton != MouseButton.Left) return;
+        var point = e.GetPosition(SceneViewport);
+        if (EntityList.SelectedItem is EntityDocument selected && TryProjectEntity(selected, out var gizmo) && (point - gizmo).Length <= 62)
+        {
+            _gizmoDragging = true;
+            _gizmoDragStart = point;
+            _gizmoEntityX = selected.X;
+            _gizmoEntityY = selected.Y;
+            _gizmoRotation = selected.RotationY;
+            _gizmoScale = selected.ModelScale;
+            SceneViewport.IsRotationEnabled = false;
+            Mouse.Capture(SceneViewport);
+            e.Handled = true;
+            return;
+        }
+        EntityDocument? nearest = null;
+        var nearestDistance = 32d;
+        foreach (var entity in _map.Entities)
+        {
+            if (!TryProjectEntity(entity, out var screen)) continue;
+            var distance = (screen - point).Length;
+            if (distance < nearestDistance) { nearest = entity; nearestDistance = distance; }
+        }
+        if (nearest is not null)
+        {
+            EntityList.SelectedItem = nearest;
+            UpdateGizmo();
+            e.Handled = true;
+        }
+    }
+
+    private void SceneViewport_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_gizmoDragging || EntityList.SelectedItem is not EntityDocument entity)
+        {
+            UpdateGizmo();
+            return;
+        }
+        var point = e.GetPosition(SceneViewport);
+        var dx = point.X - _gizmoDragStart.X;
+        var dy = point.Y - _gizmoDragStart.Y;
+        switch (TransformTool.SelectedIndex)
+        {
+            case 1:
+                entity.RotationY = _gizmoRotation + dx * 0.8;
+                break;
+            case 2:
+                entity.ModelScale = Math.Clamp(_gizmoScale * Math.Exp(-dy * 0.01), 0.05, 10);
+                break;
+            default:
+                if (SceneViewport.Camera is WpfPerspectiveCamera camera && SceneViewport.ActualHeight > 0)
+                {
+                    var look = camera.LookDirection;
+                    look.Normalize();
+                    var right = Vector3D.CrossProduct(look, camera.UpDirection);
+                    right.Normalize();
+                    var screenUp = Vector3D.CrossProduct(right, look);
+                    var center = new Point3D(_gizmoEntityX * 2, entity.ModelY + 0.75, _gizmoEntityY * 2);
+                    var depth = Math.Max(0.1, Vector3D.DotProduct(center - camera.Position, look));
+                    var worldPerPixel = 2 * depth * Math.Tan(camera.FieldOfView * Math.PI / 360) / SceneViewport.ActualHeight;
+                    var delta = (right * dx - screenUp * dy) * worldPerPixel;
+                    entity.X = _gizmoEntityX + delta.X / 2;
+                    entity.Y = _gizmoEntityY + delta.Z / 2;
+                }
+                break;
+        }
+        SyncSelectedEntityFields(entity);
+        RenderScene();
+        MarkDirty();
+    }
+
+    private void SceneViewport_MouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_gizmoDragging || e.ChangedButton != MouseButton.Left)
+        {
+            UpdateGizmo();
+            return;
+        }
+        _gizmoDragging = false;
+        Mouse.Capture(null);
+        SceneViewport.IsRotationEnabled = !_playing;
+        UpdateGizmo();
+    }
+
+    private void SceneViewport_MouseWheel(object sender, MouseWheelEventArgs e) => UpdateGizmo();
+
+    private void SyncSelectedEntityFields(EntityDocument entity)
+    {
+        _updatingInspector = true;
+        EntityX.Text = entity.X.ToString("0.##", CultureInfo.InvariantCulture);
+        EntityZ.Text = entity.Y.ToString("0.##", CultureInfo.InvariantCulture);
+        _updatingInspector = false;
     }
 
     private static PBRMaterial Material(string hex, float diffuse = 0.85f, float metallic = 0.05f, bool emissive = false)
@@ -603,6 +776,7 @@ public partial class MainWindow : Window
         EntityZ.Text = entity?.Y.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
         EntityKind.SelectedItem = EntityKind.Items.OfType<ComboBoxItem>().FirstOrDefault(item => string.Equals(item.Content?.ToString(), entity?.Kind, StringComparison.OrdinalIgnoreCase));
         _updatingInspector = false;
+        UpdateGizmo();
     }
 
     private void EntityProperty_Changed(object sender, RoutedEventArgs e)
