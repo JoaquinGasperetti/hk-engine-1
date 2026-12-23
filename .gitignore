@@ -1,4 +1,7 @@
 dist/
+bin/
+obj/
+desktop/publish/
 __pycache__/
 *.pyc
 *.iso
