@@ -1,8 +1,20 @@
 * text=auto eol=lf
-SYSTEM.CNF text eol=crlf
-athena.ini text eol=crlf
-*.elf binary
-*.ogg binary
-*.wav binary
-*.adp binary
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.slnx text eol=lf
+*.csproj text eol=lf
+*.xaml text eol=lf
+*.cs text eol=lf
+*.json text eol=lf
+
+*.fbx binary
+*.glb binary
+*.bin binary
+*.stl binary
 *.png binary
+*.jpg binary
+*.jpeg binary
+*.tga binary
+*.dds binary
+*.wav binary
+*.ogg binary

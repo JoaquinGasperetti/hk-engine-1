@@ -15,11 +15,13 @@ using HelixToolkit.Maths;
 using HelixToolkit.SharpDX;
 using HelixToolkit.SharpDX.Assimp;
 using HelixToolkit.Wpf.SharpDX;
+using HkEngine.Core;
 using Microsoft.Win32;
 using SharpDX;
 using MediaColor = System.Windows.Media.Color;
 using Vector3D = System.Windows.Media.Media3D.Vector3D;
 using Ellipse = System.Windows.Shapes.Ellipse;
+using Rectangle = System.Windows.Shapes.Rectangle;
 using Line = System.Windows.Shapes.Line;
 using WpfPerspectiveCamera = HelixToolkit.Wpf.SharpDX.PerspectiveCamera;
 
@@ -29,6 +31,7 @@ public partial class MainWindow : Window
 {
     private string? _projectFile;
     private string? _activeMapFile;
+    private ProjectDocument? _project;
     private MapDocument? _map;
     private bool _updatingInspector;
     private bool _playing;
@@ -39,37 +42,225 @@ public partial class MainWindow : Window
     private double _playerYaw;
     private double _playerPitch;
     private readonly HashSet<Key> _pressedKeys = [];
+    private readonly HashSet<Key> _editorKeys = [];
     private readonly DispatcherTimer _gameTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     private readonly DefaultEffectsManager _effectsManager = new();
     private readonly Stopwatch _gameClock = new();
+    private readonly Stopwatch _editorClock = new();
+    private readonly EngineLog _log = new();
+    private readonly UndoHistory _undo = new();
+    private readonly ObservableCollection<string> _consoleItems = [];
     private readonly Dictionary<string, HelixToolkitScene> _modelCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<EntityDocument, Element3D> _entityModels = new();
+    private readonly Dictionary<EntityDocument, HelixToolkitScene> _entityOwnedScenes = new();
     private long _lastGameTimestamp;
+    private long _lastEditorTimestamp;
     private int _appliedShadowResolution = -1;
     private bool _gizmoDragging;
+    private bool _playMouseLook;
+    private Point _lastLookMousePos;
     private Point _gizmoDragStart;
     private double _gizmoEntityX;
     private double _gizmoEntityY;
     private double _gizmoRotation;
     private double _gizmoScale;
+    private Point3D _lastCamPos;
+    private Vector3D _lastCamLook;
+    private Vector3D _lastCamUp;
+
+    private static readonly HashSet<Key> GameplayKeys =
+    [
+        Key.W, Key.A, Key.S, Key.D,
+        Key.Left, Key.Right, Key.Up, Key.Down,
+        Key.LeftShift, Key.RightShift,
+        Key.Escape
+    ];
+
+    private static readonly HashSet<string> ModelExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".obj", ".fbx", ".gltf", ".glb", ".dae", ".stl"
+    };
+
+    private static readonly HashSet<string> AssetExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".obj", ".fbx", ".gltf", ".glb", ".dae", ".stl",
+        ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".dds"
+    };
 
     public MainWindow()
     {
         InitializeComponent();
+        ConsoleList.ItemsSource = _consoleItems;
+        _log.EntryAdded += entry =>
+        {
+            _consoleItems.Add(entry.ToString());
+            if (_consoleItems.Count > 300) _consoleItems.RemoveAt(0);
+            if (ConsoleList.Items.Count > 0) ConsoleList.ScrollIntoView(ConsoleList.Items[^1]);
+        };
+        _log.Cleared += () => _consoleItems.Clear();
+
         SceneViewport.EffectsManager = _effectsManager;
         SceneViewport.IsShadowMappingEnabled = true;
         SceneViewport.ShowFrameRate = true;
         PreviewKeyDown += Window_PreviewKeyDown;
         PreviewKeyUp += Window_PreviewKeyUp;
         Closing += Window_Closing;
+        _editorClock.Start();
+        _lastEditorTimestamp = _editorClock.ElapsedTicks;
+        CompositionTarget.Rendering += OnCompositionRendering;
         _gameTimer.Tick += (_, _) => UpdateGame();
-        Closed += (_, _) => _effectsManager.Dispose();
+        Closed += (_, _) =>
+        {
+            CompositionTarget.Rendering -= OnCompositionRendering;
+            DisposeSceneResources();
+            _effectsManager.Dispose();
+        };
+
+        UpdateUndoUi();
+        LogInfo("HK Engine Studio iniciado.");
 
         var defaultProject = Path.Combine(AppContext.BaseDirectory, "templates", "fps_exploration", "project.json");
         if (!File.Exists(defaultProject))
             defaultProject = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "templates", "fps_exploration", "project.json"));
         if (File.Exists(defaultProject)) LoadProject(defaultProject);
-        else StatusText.Text = "Abrí un project.json para empezar.";
+        else SetStatus("Abrí un project.json para empezar.");
+    }
+
+    private void LogInfo(string message) => _log.Info(message);
+    private void LogWarn(string message) => _log.Warn(message);
+    private void LogError(string message) => _log.Error(message);
+
+    private void SetStatus(string message)
+    {
+        StatusText.Text = message;
+    }
+
+    private void RecordUndoSnapshot()
+    {
+        if (_map is null) return;
+        _undo.Record(ProjectFiles.SerializeMap(_map));
+        UpdateUndoUi();
+    }
+
+    private void UpdateUndoUi()
+    {
+        UndoMenuItem.IsEnabled = _undo.CanUndo;
+        RedoMenuItem.IsEnabled = _undo.CanRedo;
+    }
+
+    private void ApplySnapshot(string json, string statusMessage)
+    {
+        try
+        {
+            var selectedIndex = EntityList.SelectedIndex;
+            DisposeSceneResources();
+            _map = ProjectFiles.DeserializeMap(json);
+            ViewportSceneName.Text = _map.Name;
+            EntityList.ItemsSource = null;
+            EntityList.ItemsSource = _map.Entities;
+            if (_map.Entities.Count > 0)
+                EntityList.SelectedIndex = Math.Clamp(selectedIndex, 0, _map.Entities.Count - 1);
+            LightList.ItemsSource = null;
+            LightList.ItemsSource = _map.Lighting.PointLights;
+            SyncLightingFields();
+            RenderScene();
+            MarkDirty();
+            SetStatus(statusMessage);
+            UpdateUndoUi();
+        }
+        catch (Exception ex)
+        {
+            LogError($"Error al restaurar historial: {ex.Message}");
+        }
+    }
+
+    private void Undo_Click(object sender, RoutedEventArgs e)
+    {
+        if (_map is null || !_undo.CanUndo) return;
+        var previous = _undo.Undo(ProjectFiles.SerializeMap(_map));
+        if (previous is not null)
+        {
+            ApplySnapshot(previous, "Acción deshecha.");
+            LogInfo("Deshacer aplicado.");
+        }
+    }
+
+    private void Redo_Click(object sender, RoutedEventArgs e)
+    {
+        if (_map is null || !_undo.CanRedo) return;
+        var next = _undo.Redo(ProjectFiles.SerializeMap(_map));
+        if (next is not null)
+        {
+            ApplySnapshot(next, "Acción rehecha.");
+            LogInfo("Rehacer aplicado.");
+        }
+    }
+
+    private void OnCompositionRendering(object? sender, EventArgs e)
+    {
+        var now = _editorClock.ElapsedTicks;
+        var dt = Math.Clamp((now - _lastEditorTimestamp) / (double)Stopwatch.Frequency, 0, 0.05);
+        _lastEditorTimestamp = now;
+
+        if (!_playing && SceneViewport.Camera is WpfPerspectiveCamera flyCam)
+        {
+            if (Mouse.RightButton == MouseButtonState.Pressed && _editorKeys.Count > 0)
+                UpdateEditorFlycam(flyCam, dt);
+
+            if (flyCam.Position != _lastCamPos || flyCam.LookDirection != _lastCamLook || flyCam.UpDirection != _lastCamUp)
+            {
+                _lastCamPos = flyCam.Position;
+                _lastCamLook = flyCam.LookDirection;
+                _lastCamUp = flyCam.UpDirection;
+                UpdateGizmo();
+            }
+        }
+    }
+
+    private void UpdateEditorFlycam(WpfPerspectiveCamera camera, double dt)
+    {
+        var forward = (_editorKeys.Contains(Key.W) ? 1 : 0) - (_editorKeys.Contains(Key.S) ? 1 : 0);
+        var strafe = (_editorKeys.Contains(Key.D) ? 1 : 0) - (_editorKeys.Contains(Key.A) ? 1 : 0);
+        var vertical = (_editorKeys.Contains(Key.E) ? 1 : 0) - (_editorKeys.Contains(Key.Q) ? 1 : 0);
+        if (forward == 0 && strafe == 0 && vertical == 0) return;
+
+        var look = camera.LookDirection;
+        if (look.LengthSquared < 1e-8) return;
+        look.Normalize();
+        var up = camera.UpDirection;
+        if (up.LengthSquared < 1e-8) up = new Vector3D(0, 1, 0);
+        up.Normalize();
+        var right = Vector3D.CrossProduct(look, up);
+        if (right.LengthSquared < 1e-8) return;
+        right.Normalize();
+
+        var speed = (_editorKeys.Contains(Key.LeftShift) || _editorKeys.Contains(Key.RightShift)) ? 22.0 : 10.0;
+        var move = look * forward + right * strafe + up * vertical;
+        if (move.LengthSquared > 1e-8)
+        {
+            move.Normalize();
+            camera.Position += move * (speed * dt);
+        }
+    }
+
+    private void DisposeSceneResources()
+    {
+        WorldGeometry.Children.Clear();
+        foreach (var model in _entityModels.Values)
+            DisposeIfPossible(model);
+        _entityModels.Clear();
+        foreach (var scene in _entityOwnedScenes.Values)
+            DisposeIfPossible(scene);
+        _entityOwnedScenes.Clear();
+        foreach (var scene in _modelCache.Values)
+            DisposeIfPossible(scene);
+        _modelCache.Clear();
+    }
+
+    private static void DisposeIfPossible(object? instance)
+    {
+        if (instance is IDisposable disposable)
+            disposable.Dispose();
     }
 
     private void OpenProject_Click(object sender, RoutedEventArgs e)
@@ -93,13 +284,91 @@ public partial class MainWindow : Window
             var projectRoot = Path.GetDirectoryName(Path.GetFullPath(dialog.FileName))!;
             Directory.CreateDirectory(Path.Combine(projectRoot, "maps"));
             Directory.CreateDirectory(Path.Combine(projectRoot, "assets", "models"));
-            ProjectFiles.SaveProject(dialog.FileName, new ProjectDocument { Name = Path.GetFileName(projectRoot), StartMap = "level_01", Platform = "windows", Renderer = "directx11" });
-            var grid = Enumerable.Range(0, 12).Select(row => Enumerable.Range(0, 12).Select(column => row == 0 || column == 0 || row == 11 || column == 11 ? 1 : 0).ToList()).ToList();
-            ProjectFiles.SaveMap(Path.Combine(projectRoot, "maps", "level_01.json"), new MapDocument { Name = "Level 01", Grid = grid, Spawn = new SpawnDocument { X = 2.5, Y = 2.5 }, Entities = [] });
+            var project = new ProjectDocument { Name = Path.GetFileName(projectRoot), StartMap = "level_01", Platform = "windows", Renderer = "directx11" };
+            ProjectFiles.SaveProject(dialog.FileName, project);
+            ProjectFiles.SaveMap(Path.Combine(projectRoot, "maps", "level_01.json"), CreateBlankMap("Level 01"));
             _dirty = false;
             LoadProject(dialog.FileName);
+            LogInfo($"Proyecto creado en {projectRoot}");
         }
         catch (Exception ex) { ShowError("No se pudo crear el proyecto", ex); }
+    }
+
+    private void NewMap_Click(object sender, RoutedEventArgs e)
+    {
+        if (_projectFile is null)
+        {
+            SetStatus("Abrí o creá un proyecto antes de crear un mapa.");
+            return;
+        }
+        if (!ConfirmDiscardChanges()) return;
+        var mapsDirectory = Path.Combine(Path.GetDirectoryName(_projectFile)!, "maps");
+        Directory.CreateDirectory(mapsDirectory);
+        var dialog = new SaveFileDialog
+        {
+            InitialDirectory = mapsDirectory,
+            FileName = $"level_{MapList.Items.Count + 1:00}.json",
+            Filter = "Mapa HK (*.json)|*.json",
+            Title = "Crear nuevo mapa"
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        try
+        {
+            var name = Path.GetFileNameWithoutExtension(dialog.FileName);
+            ProjectFiles.SaveMap(dialog.FileName, CreateBlankMap(name));
+            _dirty = false;
+            ReloadMapList(dialog.FileName);
+            LogInfo($"Nuevo mapa creado: {name}");
+        }
+        catch (Exception ex) { ShowError("No se pudo crear el mapa", ex); }
+    }
+
+    private static MapDocument CreateBlankMap(string name)
+    {
+        var grid = Enumerable.Range(0, 12)
+            .Select(row => Enumerable.Range(0, 12)
+                .Select(col => row == 0 || col == 0 || row == 11 || col == 11 ? 1 : 0)
+                .ToList())
+            .ToList();
+        return new MapDocument
+        {
+            Name = name,
+            Grid = grid,
+            Spawn = new SpawnDocument { X = 2.5, Y = 2.5 },
+            Entities = []
+        };
+    }
+
+    private void ExportProject_Click(object sender, RoutedEventArgs e)
+    {
+        if (_projectFile is null)
+        {
+            SetStatus("No hay ningún proyecto abierto para exportar.");
+            return;
+        }
+        var dialog = new OpenFolderDialog { Title = "Elegí la carpeta destino para exportar el proyecto" };
+        if (dialog.ShowDialog(this) != true) return;
+        try
+        {
+            var sourceRoot = Path.GetDirectoryName(_projectFile)!;
+            var targetRoot = Path.Combine(dialog.FolderName, Path.GetFileName(sourceRoot) + "_build");
+            CopyDirectory(sourceRoot, targetRoot);
+            LogInfo($"Proyecto exportado en {targetRoot}");
+            SetStatus($"Exportado · {targetRoot}");
+        }
+        catch (Exception ex)
+        {
+            ShowError("No se pudo exportar el proyecto", ex);
+        }
+    }
+
+    private static void CopyDirectory(string sourceDir, string targetDir)
+    {
+        Directory.CreateDirectory(targetDir);
+        foreach (var file in Directory.EnumerateFiles(sourceDir))
+            File.Copy(file, Path.Combine(targetDir, Path.GetFileName(file)), true);
+        foreach (var dir in Directory.EnumerateDirectories(sourceDir))
+            CopyDirectory(dir, Path.Combine(targetDir, Path.GetFileName(dir)));
     }
 
     private void LoadProject(string path)
@@ -107,17 +376,31 @@ public partial class MainWindow : Window
         try
         {
             _projectFile = Path.GetFullPath(path);
-            var project = ProjectFiles.LoadProject(_projectFile);
-            ProjectName.Text = project.Name;
-            MapList.Items.Clear();
-            var mapsDirectory = Path.Combine(Path.GetDirectoryName(_projectFile)!, "maps");
-            foreach (var map in Directory.EnumerateFiles(mapsDirectory, "*.json").OrderBy(Path.GetFileName))
-                MapList.Items.Add(new MapEntry(Path.GetFileNameWithoutExtension(map), map));
-            var initial = project.StartMap;
-            MapList.SelectedItem = MapList.Items.OfType<MapEntry>().FirstOrDefault(m => m.Name == initial) ?? MapList.Items.OfType<MapEntry>().FirstOrDefault();
-            StatusText.Text = $"Proyecto abierto · {Path.GetDirectoryName(_projectFile)}";
+            _project = ProjectFiles.LoadProject(_projectFile);
+            ProjectName.Text = _project.Name;
+            ReloadMapList(null, _project.StartMap);
+            RefreshAssets();
+            SetStatus($"Proyecto abierto · {Path.GetDirectoryName(_projectFile)}");
+            LogInfo($"Proyecto cargado: {_project.Name}");
         }
         catch (Exception ex) { ShowError("No se pudo abrir el proyecto", ex); }
+    }
+
+    private void ReloadMapList(string? selectPath = null, string? preferredName = null)
+    {
+        if (_projectFile is null) return;
+        MapList.Items.Clear();
+        var mapsDirectory = Path.Combine(Path.GetDirectoryName(_projectFile)!, "maps");
+        Directory.CreateDirectory(mapsDirectory);
+        foreach (var map in Directory.EnumerateFiles(mapsDirectory, "*.json").OrderBy(Path.GetFileName))
+            MapList.Items.Add(new MapEntry(Path.GetFileNameWithoutExtension(map), map));
+
+        MapEntry? target = null;
+        if (!string.IsNullOrWhiteSpace(selectPath))
+            target = MapList.Items.OfType<MapEntry>().FirstOrDefault(m => string.Equals(m.Path, selectPath, StringComparison.OrdinalIgnoreCase));
+        if (target is null && !string.IsNullOrWhiteSpace(preferredName))
+            target = MapList.Items.OfType<MapEntry>().FirstOrDefault(m => string.Equals(m.Name, preferredName, StringComparison.OrdinalIgnoreCase));
+        MapList.SelectedItem = target ?? MapList.Items.OfType<MapEntry>().FirstOrDefault();
     }
 
     private void MapList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -133,8 +416,9 @@ public partial class MainWindow : Window
         }
         try
         {
-            _modelCache.Clear();
-            _entityModels.Clear();
+            DisposeSceneResources();
+            _undo.Clear();
+            UpdateUndoUi();
             _activeMapFile = entry.Path;
             _map = ProjectFiles.LoadMap(entry.Path);
             ViewportSceneName.Text = _map.Name;
@@ -147,6 +431,7 @@ public partial class MainWindow : Window
             RenderScene();
             UpdateStatus();
             _dirty = false;
+            LogInfo($"Mapa cargado: {_map.Name}");
         }
         catch (Exception ex) { ShowError("No se pudo cargar el mapa", ex); }
     }
@@ -159,7 +444,12 @@ public partial class MainWindow : Window
         var rows = grid.Count;
         var columns = grid.Count == 0 ? 0 : grid.Max(r => r.Count);
         if (rows == 0 || columns == 0) return;
-        SceneViewport.BackgroundColor = MediaColor.FromRgb((byte)Math.Clamp(_map.Atmosphere.ClearR, 0, 255), (byte)Math.Clamp(_map.Atmosphere.ClearG, 0, 255), (byte)Math.Clamp(_map.Atmosphere.ClearB, 0, 255));
+
+        SceneViewport.BackgroundColor = MediaColor.FromRgb(
+            (byte)Math.Clamp(_map.Atmosphere.ClearR, 0, 255),
+            (byte)Math.Clamp(_map.Atmosphere.ClearG, 0, 255),
+            (byte)Math.Clamp(_map.Atmosphere.ClearB, 0, 255));
+
         ShadowMap.OrthoWidth = Math.Max(20, Math.Max(rows, columns) * 2.6);
         ShadowMap.Distance = Math.Max(30, Math.Max(rows, columns) * 3.5);
         var shadowResolution = Math.Clamp(_map.Lighting.ShadowResolution, 256, 4096);
@@ -169,30 +459,43 @@ public partial class MainWindow : Window
             _appliedShadowResolution = shadowResolution;
         }
 
+        const float tile = (float)SceneMetrics.TileSize;
+        const float halfTile = tile * 0.5f;
+        const float wallHeight = (float)SceneMetrics.WallHeight;
+        const float floorThick = (float)SceneMetrics.FloorThickness;
+
         var floorBuilder = new MeshBuilder();
         var floorMat = Material("#667386", 0.78f, 0.18f);
         var wallModels = new Dictionary<int, MeshBuilder>();
-        var wallColors = new Dictionary<int, string> { [1] = "#8995A3", [2] = "#986846", [3] = "#8C3445", [4] = "#3CA874", [5] = "#A48E4E" };
-        foreach (var row in Enumerable.Range(0, rows))
+        var wallColors = new Dictionary<int, string>
+        {
+            [1] = "#8995A3",
+            [2] = "#986846",
+            [3] = "#8C3445",
+            [4] = "#3CA874",
+            [5] = "#A48E4E"
+        };
+
+        for (var row = 0; row < rows; row++)
         {
             var tiles = grid[row];
             for (var column = 0; column < tiles.Count; column++)
             {
-                var tile = tiles[column];
-                if (tile == 0)
-                {
-                    floorBuilder.AddBox(new Vector3(column * 2 + 1, -0.08f, row * 2 + 1), 2, 0.16f, 2);
-                }
+                var cell = tiles[column];
+                if (cell == 0)
+                    floorBuilder.AddBox(new Vector3(column * tile + halfTile, -floorThick * 0.5f, row * tile + halfTile), tile, floorThick, tile);
                 else
                 {
-                    if (!wallModels.TryGetValue(tile, out var builder)) wallModels[tile] = builder = new MeshBuilder();
-                    builder.AddBox(new Vector3(column * 2 + 1, 1.3f, row * 2 + 1), 2, 2.6f, 2);
+                    if (!wallModels.TryGetValue(cell, out var builder))
+                        wallModels[cell] = builder = new MeshBuilder();
+                    builder.AddBox(new Vector3(column * tile + halfTile, wallHeight * 0.5f, row * tile + halfTile), tile, wallHeight, tile);
                 }
             }
         }
+
         AddMesh(floorBuilder, floorMat, true);
-        foreach (var (tile, builder) in wallModels)
-            AddMesh(builder, Material(wallColors.GetValueOrDefault(tile, "#8995A3"), 0.82f, 0.22f), true);
+        foreach (var (cell, builder) in wallModels)
+            AddMesh(builder, Material(wallColors.GetValueOrDefault(cell, "#8995A3"), 0.82f, 0.22f), true);
 
         foreach (var entity in _map.Entities)
         {
@@ -201,9 +504,14 @@ public partial class MainWindow : Window
                 AddModel(entity);
                 continue;
             }
+            RemoveAndDisposeEntityModel(entity);
             var color = entity.Kind.ToLowerInvariant() switch
             {
-                "enemy" => "#EB343A", "npc" => "#55D8FF", "switch" => "#25D6B1", "item" => "#FFC34D", _ => "#B7C5D9"
+                "enemy" => "#EB343A",
+                "npc" => "#55D8FF",
+                "switch" => "#25D6B1",
+                "item" => "#FFC34D",
+                _ => "#B7C5D9"
             };
             var shape = new MeshBuilder();
             shape.AddBox(new Vector3(0, 0.62f, 0), 0.72f, 1.24f, 0.72f);
@@ -211,10 +519,10 @@ public partial class MainWindow : Window
         }
 
         var spawn = new MeshBuilder();
-        spawn.AddBox(new Vector3((float)_map.Spawn.X * 2, 0.14f, (float)_map.Spawn.Y * 2), 0.55f, 0.28f, 0.55f);
+        spawn.AddBox(new Vector3((float)SceneMetrics.GridToWorld(_map.Spawn.X), 0.14f, (float)SceneMetrics.GridToWorld(_map.Spawn.Y)), 0.55f, 0.28f, 0.55f);
         AddMesh(spawn, Material("#29D391", 1f, 0.32f), true);
 
-        foreach (var light in _map.Lighting.PointLights.Take(7))
+        foreach (var light in _map.Lighting.PointLights.Take(SceneMetrics.MaxPointLights))
         {
             var pos = new Vector3((float)light.X, (float)light.Y, (float)light.Z);
             var lightColor = ScaleColor(ParseColor(light.Color), light.Intensity);
@@ -246,10 +554,19 @@ public partial class MainWindow : Window
         RenderStats.Text = $"{rows} × {columns} · {_map.Entities.Count} entidades · {_map.Lighting.PointLights.Count} luces";
     }
 
+    private void RemoveAndDisposeEntityModel(EntityDocument entity)
+    {
+        if (_entityModels.Remove(entity, out var oldModel))
+            DisposeIfPossible(oldModel);
+        if (_entityOwnedScenes.Remove(entity, out var oldScene))
+            DisposeIfPossible(oldScene);
+    }
+
     private void PlayButton_Click(object sender, RoutedEventArgs e)
     {
         if (_map is null) return;
         _playing = !_playing;
+        _playMouseLook = false;
         if (_playing)
         {
             _playerX = _map.Spawn.X;
@@ -257,6 +574,7 @@ public partial class MainWindow : Window
             _playerYaw = _map.Spawn.Ang;
             _playerPitch = 0;
             _pressedKeys.Clear();
+            _editorKeys.Clear();
             _gameClock.Restart();
             _lastGameTimestamp = _gameClock.ElapsedTicks;
             SceneViewport.IsRotationEnabled = false;
@@ -267,7 +585,9 @@ public partial class MainWindow : Window
             PlayButton.Background = new SolidColorBrush(MediaColor.FromRgb(130, 45, 50));
             _gameTimer.Start();
             Focus();
-            StatusText.Text = "Modo prueba · WASD mover · flechas mirar · ESC volver al editor";
+            UpdateGizmo();
+            SetStatus("Modo prueba · WASD mover · Shift correr · Flechas o clic der. mirar · ESC volver");
+            LogInfo("Modo prueba iniciado.");
             UpdateGameCamera();
         }
         else
@@ -281,23 +601,68 @@ public partial class MainWindow : Window
             PlayButton.Content = "▶ Probar";
             PlayButton.Background = new SolidColorBrush(MediaColor.FromRgb(22, 101, 79));
             RenderScene();
-            StatusText.Text = "Volviste al editor.";
+            SetStatus("Volviste al editor.");
+            LogInfo("Modo prueba detenido.");
         }
     }
 
     private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (!_playing) return;
-        if (e.Key == Key.Escape) { PlayButton_Click(this, new RoutedEventArgs()); e.Handled = true; return; }
-        _pressedKeys.Add(e.Key);
-        e.Handled = true;
+        if (_playing)
+        {
+            if (e.Key == Key.Escape)
+            {
+                PlayButton_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (!GameplayKeys.Contains(e.Key)) return;
+            _pressedKeys.Add(e.Key);
+            e.Handled = true;
+            return;
+        }
+
+        // Ignore shortcuts while typing in TextBox
+        if (Keyboard.FocusedElement is TextBox) return;
+
+        // Track keys for Unity-style RMB+WASD/Q/E flycam
+        _editorKeys.Add(e.Key);
+
+        if (Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            switch (e.Key)
+            {
+                case Key.S: SaveMap_Click(this, new RoutedEventArgs()); e.Handled = true; return;
+                case Key.Z: Undo_Click(this, new RoutedEventArgs()); e.Handled = true; return;
+                case Key.Y: Redo_Click(this, new RoutedEventArgs()); e.Handled = true; return;
+                case Key.D: DuplicateEntity_Click(this, new RoutedEventArgs()); e.Handled = true; return;
+            }
+            return;
+        }
+
+        if (Mouse.RightButton == MouseButtonState.Pressed) return;
+
+        switch (e.Key)
+        {
+            case Key.W: TransformTool.SelectedIndex = 0; e.Handled = true; break;
+            case Key.E: TransformTool.SelectedIndex = 1; e.Handled = true; break;
+            case Key.R: TransformTool.SelectedIndex = 2; e.Handled = true; break;
+            case Key.F: FocusSelectedOrScene(); e.Handled = true; break;
+            case Key.F5: PlayButton_Click(this, new RoutedEventArgs()); e.Handled = true; break;
+            case Key.Delete: DeleteEntity_Click(this, new RoutedEventArgs()); e.Handled = true; break;
+        }
     }
 
     private void Window_PreviewKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (!_playing) return;
-        _pressedKeys.Remove(e.Key);
-        e.Handled = true;
+        if (_playing)
+        {
+            if (!GameplayKeys.Contains(e.Key)) return;
+            _pressedKeys.Remove(e.Key);
+            e.Handled = true;
+            return;
+        }
+        _editorKeys.Remove(e.Key);
     }
 
     private void UpdateGame()
@@ -306,7 +671,8 @@ public partial class MainWindow : Window
         var timestamp = _gameClock.ElapsedTicks;
         var dt = Math.Clamp((timestamp - _lastGameTimestamp) / (double)Stopwatch.Frequency, 0, 0.05);
         _lastGameTimestamp = timestamp;
-        const double speed = 3.8;
+        var sprint = _pressedKeys.Contains(Key.LeftShift) || _pressedKeys.Contains(Key.RightShift);
+        var speed = sprint ? 6.2 : 3.8;
         if (_pressedKeys.Contains(Key.Left)) _playerYaw -= 1.8 * dt;
         if (_pressedKeys.Contains(Key.Right)) _playerYaw += 1.8 * dt;
         if (_pressedKeys.Contains(Key.Up)) _playerPitch = Math.Clamp(_playerPitch + 1.4 * dt, -1.1, 1.1);
@@ -320,34 +686,17 @@ public partial class MainWindow : Window
             var vz = (Math.Sin(_playerYaw) * forward + Math.Cos(_playerYaw) * strafe) / length * speed * dt;
             var nextX = _playerX + vx;
             var nextZ = _playerZ + vz;
-            if (CanWalk(nextX, _playerZ)) _playerX = nextX;
-            if (CanWalk(_playerX, nextZ)) _playerZ = nextZ;
+            if (GridCollision.CanWalk(_map, nextX, _playerZ)) _playerX = nextX;
+            if (GridCollision.CanWalk(_map, _playerX, nextZ)) _playerZ = nextZ;
         }
         UpdateGameCamera();
-    }
-
-    private bool CanWalk(double x, double z)
-    {
-        if (_map is null) return false;
-        const double radius = 0.25;
-        return IsFloor(x - radius, z - radius)
-            && IsFloor(x + radius, z - radius)
-            && IsFloor(x - radius, z + radius)
-            && IsFloor(x + radius, z + radius);
-
-        bool IsFloor(double sampleX, double sampleZ)
-        {
-            var gridX = (int)Math.Floor(sampleX);
-            var gridZ = (int)Math.Floor(sampleZ);
-            return gridZ >= 0 && gridZ < _map.Grid.Count && gridX >= 0 && gridX < _map.Grid[gridZ].Count && _map.Grid[gridZ][gridX] == 0;
-        }
     }
 
     private void UpdateGameCamera()
     {
         var camera = SceneViewport.Camera;
         if (camera is null) return;
-        camera.Position = new Point3D(_playerX * 2, 1.55, _playerZ * 2);
+        camera.Position = new Point3D(SceneMetrics.GridToWorld(_playerX), SceneMetrics.PlayerEyeHeight, SceneMetrics.GridToWorld(_playerZ));
         camera.UpDirection = new Vector3D(0, 1, 0);
         camera.LookDirection = new Vector3D(Math.Cos(_playerYaw) * Math.Cos(_playerPitch), Math.Sin(_playerPitch), Math.Sin(_playerYaw) * Math.Cos(_playerPitch));
         SceneViewport.InvalidateRender();
@@ -373,7 +722,7 @@ public partial class MainWindow : Window
         var path = Path.GetFullPath(Path.Combine(root, entity.Model!.Replace('/', Path.DirectorySeparatorChar)));
         if (!File.Exists(path))
         {
-            StatusText.Text = $"No se encontró el modelo '{entity.Model}'. Se muestra una entidad de reemplazo.";
+            LogWarn($"Modelo no encontrado: '{entity.Model}' (entidad '{entity.Label}').");
             AddFallbackEntity(entity);
             return;
         }
@@ -388,9 +737,14 @@ public partial class MainWindow : Window
             var alreadyUsed = _entityModels.Any(pair => !ReferenceEquals(pair.Key, entity) && string.Equals(pair.Key.Model, entity.Model, StringComparison.OrdinalIgnoreCase));
             HelixToolkitScene scene;
             if (alreadyUsed)
+            {
                 scene = new Importer().Load(path) ?? throw new InvalidDataException("El importador no devolvió una escena.");
+                _entityOwnedScenes[entity] = scene;
+            }
             else if (_modelCache.TryGetValue(path, out var cachedScene))
+            {
                 scene = cachedScene;
+            }
             else
             {
                 scene = new Importer().Load(path) ?? throw new InvalidDataException("El importador no devolvió una escena.");
@@ -404,13 +758,14 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"No se pudo cargar '{Path.GetFileName(path)}': {ex.Message}. Se muestra una entidad de reemplazo.";
+            LogError($"No se pudo cargar '{Path.GetFileName(path)}': {ex.Message}");
             AddFallbackEntity(entity);
         }
     }
 
     private void AddFallbackEntity(EntityDocument entity)
     {
+        RemoveAndDisposeEntityModel(entity);
         var builder = new MeshBuilder();
         builder.AddBox(new Vector3(0, 0.62f, 0), 0.72f, 1.24f, 0.72f);
         var model = new MeshGeometryModel3D
@@ -427,22 +782,41 @@ public partial class MainWindow : Window
 
     private static Transform3DGroup EntityTransform(EntityDocument entity, bool importedModel)
     {
-        var scale = importedModel ? entity.ModelScale : entity.ModelScale / 0.55;
-        return new Transform3DGroup { Children = new Transform3DCollection
+        var scale = importedModel ? entity.ModelScale : entity.ModelScale / SceneMetrics.DefaultEntityScale;
+        return new Transform3DGroup
         {
-            new ScaleTransform3D(scale, scale, scale),
-            new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), entity.RotationY)),
-            new TranslateTransform3D(entity.X * 2, entity.ModelY, entity.Y * 2)
-        } };
+            Children = new Transform3DCollection
+            {
+                new ScaleTransform3D(scale, scale, scale),
+                new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), entity.RotationY)),
+                new TranslateTransform3D(SceneMetrics.GridToWorld(entity.X), entity.ModelY, SceneMetrics.GridToWorld(entity.Y))
+            }
+        };
     }
 
     private void TransformTool_Changed(object sender, SelectionChangedEventArgs e) => UpdateGizmo();
+
+    private void SceneViewport_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateGizmo();
 
     private void UpdateGizmo()
     {
         if (GizmoLayer is null || EntityList is null || TransformTool is null) return;
         GizmoLayer.Children.Clear();
-        if (_playing || EntityList.SelectedItem is not EntityDocument entity || !TryProjectEntity(entity, out var origin)) return;
+        if (_playing) return;
+
+        // Highlight selected point light with a golden halo
+        if (LightList?.SelectedItem is PointLightDocument selectedLight &&
+            TryProjectWorldPoint(new Point3D(selectedLight.X, selectedLight.Y, selectedLight.Z), out var lightPt))
+        {
+            var halo = new Ellipse { Width = 28, Height = 28, Stroke = Brushes.Gold, StrokeThickness = 2, StrokeDashArray = new DoubleCollection { 3, 2 }, Fill = Brushes.Transparent, IsHitTestVisible = false };
+            Canvas.SetLeft(halo, lightPt.X - 14);
+            Canvas.SetTop(halo, lightPt.Y - 14);
+            GizmoLayer.Children.Add(halo);
+        }
+
+        if (TransformTool.SelectedIndex >= 3) return; // Painter modes hide entity gizmo
+        if (EntityList.SelectedItem is not EntityDocument entity || !TryProjectEntity(entity, out var origin)) return;
+
         const double size = 42;
         if (TransformTool.SelectedIndex == 1)
         {
@@ -452,26 +826,36 @@ public partial class MainWindow : Window
             GizmoLayer.Children.Add(ring);
             return;
         }
-        AddGizmoLine(origin, new Point(origin.X + size, origin.Y), Brushes.OrangeRed, 3);
-        AddGizmoLine(origin, new Point(origin.X, origin.Y - size), Brushes.LimeGreen, 3);
-        AddGizmoLine(origin, new Point(origin.X - size * 0.62, origin.Y + size * 0.62), Brushes.DodgerBlue, 3);
-        AddGizmoDot(origin, Brushes.White, 7);
-        AddGizmoDot(new Point(origin.X + size, origin.Y), Brushes.OrangeRed, 9);
-        AddGizmoDot(new Point(origin.X, origin.Y - size), Brushes.LimeGreen, 9);
-        AddGizmoDot(new Point(origin.X - size * 0.62, origin.Y + size * 0.62), Brushes.DodgerBlue, 9);
+        var isScale = TransformTool.SelectedIndex == 2;
+        var xEnd = new Point(origin.X + size, origin.Y);
+        var yEnd = new Point(origin.X, origin.Y - size);
+        var zEnd = new Point(origin.X - size * 0.62, origin.Y + size * 0.62);
+        AddGizmoLine(origin, xEnd, Brushes.OrangeRed, 3);
+        AddGizmoLine(origin, yEnd, Brushes.LimeGreen, 3);
+        AddGizmoLine(origin, zEnd, Brushes.DodgerBlue, 3);
+        AddGizmoHandle(origin, Brushes.White, 7, false);
+        AddGizmoHandle(xEnd, Brushes.OrangeRed, 9, isScale);
+        AddGizmoHandle(yEnd, Brushes.LimeGreen, 9, isScale);
+        AddGizmoHandle(zEnd, Brushes.DodgerBlue, 9, isScale);
     }
 
-    private void AddGizmoLine(Point start, Point end, Brush brush, double width) => GizmoLayer.Children.Add(new Line { X1 = start.X, Y1 = start.Y, X2 = end.X, Y2 = end.Y, Stroke = brush, StrokeThickness = width, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, IsHitTestVisible = false });
+    private void AddGizmoLine(Point start, Point end, Brush brush, double width) =>
+        GizmoLayer.Children.Add(new Line { X1 = start.X, Y1 = start.Y, X2 = end.X, Y2 = end.Y, Stroke = brush, StrokeThickness = width, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, IsHitTestVisible = false });
 
-    private void AddGizmoDot(Point center, Brush brush, double diameter)
+    private void AddGizmoHandle(Point center, Brush brush, double size, bool square)
     {
-        var dot = new Ellipse { Width = diameter, Height = diameter, Fill = brush, Stroke = Brushes.Black, StrokeThickness = 1, IsHitTestVisible = false };
-        Canvas.SetLeft(dot, center.X - diameter / 2);
-        Canvas.SetTop(dot, center.Y - diameter / 2);
-        GizmoLayer.Children.Add(dot);
+        FrameworkElement handle = square
+            ? new Rectangle { Width = size, Height = size, Fill = brush, Stroke = Brushes.Black, StrokeThickness = 1, IsHitTestVisible = false }
+            : new Ellipse { Width = size, Height = size, Fill = brush, Stroke = Brushes.Black, StrokeThickness = 1, IsHitTestVisible = false };
+        Canvas.SetLeft(handle, center.X - size / 2);
+        Canvas.SetTop(handle, center.Y - size / 2);
+        GizmoLayer.Children.Add(handle);
     }
 
-    private bool TryProjectEntity(EntityDocument entity, out Point point)
+    private bool TryProjectEntity(EntityDocument entity, out Point point) =>
+        TryProjectWorldPoint(new Point3D(SceneMetrics.GridToWorld(entity.X), entity.ModelY + 0.75, SceneMetrics.GridToWorld(entity.Y)), out point);
+
+    private bool TryProjectWorldPoint(Point3D worldPoint, out Point point)
     {
         point = default;
         if (SceneViewport.Camera is not WpfPerspectiveCamera camera || SceneViewport.ActualWidth <= 0 || SceneViewport.ActualHeight <= 0) return false;
@@ -485,8 +869,7 @@ public partial class MainWindow : Window
         if (right.LengthSquared < 1e-8) return false;
         right.Normalize();
         var screenUp = Vector3D.CrossProduct(right, look);
-        var center = new Point3D(entity.X * 2, entity.ModelY + 0.75, entity.Y * 2);
-        var relative = center - camera.Position;
+        var relative = worldPoint - camera.Position;
         var depth = Vector3D.DotProduct(relative, look);
         if (depth <= 0.05) return false;
         var focal = SceneViewport.ActualHeight / (2 * Math.Tan(camera.FieldOfView * Math.PI / 360));
@@ -495,12 +878,78 @@ public partial class MainWindow : Window
         return point.X >= -55 && point.X <= SceneViewport.ActualWidth + 55 && point.Y >= -55 && point.Y <= SceneViewport.ActualHeight + 55;
     }
 
+    private bool TryRaycastFloorGrid(Point screenPoint, out int row, out int col)
+    {
+        row = col = -1;
+        if (_map is null || SceneViewport.Camera is not WpfPerspectiveCamera camera || SceneViewport.ActualWidth <= 0 || SceneViewport.ActualHeight <= 0) return false;
+        var look = camera.LookDirection;
+        if (look.LengthSquared < 1e-8) return false;
+        look.Normalize();
+        var up = camera.UpDirection;
+        if (up.LengthSquared < 1e-8) up = new Vector3D(0, 1, 0);
+        up.Normalize();
+        var right = Vector3D.CrossProduct(look, up);
+        if (right.LengthSquared < 1e-8) return false;
+        right.Normalize();
+        var screenUp = Vector3D.CrossProduct(right, look);
+
+        var tanHalfFov = Math.Tan(camera.FieldOfView * Math.PI / 360);
+        var aspect = SceneViewport.ActualWidth / SceneViewport.ActualHeight;
+        var ndcX = (screenPoint.X / SceneViewport.ActualWidth * 2.0 - 1.0) * aspect * tanHalfFov;
+        var ndcY = (1.0 - screenPoint.Y / SceneViewport.ActualHeight * 2.0) * tanHalfFov;
+        var dir = look + right * ndcX + screenUp * ndcY;
+        if (Math.Abs(dir.Y) < 1e-6) return false;
+
+        var t = -camera.Position.Y / dir.Y;
+        if (t <= 0) return false;
+
+        var hit = camera.Position + dir * t;
+        col = (int)Math.Floor(SceneMetrics.WorldToGrid(hit.X));
+        row = (int)Math.Floor(SceneMetrics.WorldToGrid(hit.Z));
+        return row >= 0 && row < _map.Grid.Count && col >= 0 && col < _map.Grid[row].Count;
+    }
+
     private void SceneViewport_MouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (_playing || _map is null || e.ChangedButton != MouseButton.Left) return;
+        if (_map is null) return;
+
+        if (_playing)
+        {
+            if (e.ChangedButton == MouseButton.Right)
+            {
+                _playMouseLook = true;
+                _lastLookMousePos = e.GetPosition(SceneViewport);
+                Mouse.Capture(SceneViewport);
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (e.ChangedButton != MouseButton.Left) return;
         var point = e.GetPosition(SceneViewport);
+
+        // Blockout painter mode (3 = paint wall, 4 = erase wall)
+        if (TransformTool.SelectedIndex == 3 || TransformTool.SelectedIndex == 4)
+        {
+            if (TryRaycastFloorGrid(point, out var row, out var col))
+            {
+                var newValue = TransformTool.SelectedIndex == 3 ? Math.Clamp(BrushTileBox.SelectedIndex + 1, 1, 5) : 0;
+                if (_map.Grid[row][col] != newValue)
+                {
+                    RecordUndoSnapshot();
+                    _map.Grid[row][col] = newValue;
+                    RenderScene();
+                    MarkDirty();
+                    SetStatus($"Bloque [{col}, {row}] → {(newValue == 0 ? "suelo" : $"muro {newValue}")}");
+                }
+                e.Handled = true;
+            }
+            return;
+        }
+
         if (EntityList.SelectedItem is EntityDocument selected && TryProjectEntity(selected, out var gizmo) && (point - gizmo).Length <= 62)
         {
+            RecordUndoSnapshot();
             _gizmoDragging = true;
             _gizmoDragStart = point;
             _gizmoEntityX = selected.X;
@@ -512,6 +961,7 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+
         EntityDocument? nearest = null;
         var nearestDistance = 32d;
         foreach (var entity in _map.Entities)
@@ -530,21 +980,36 @@ public partial class MainWindow : Window
 
     private void SceneViewport_MouseMove(object sender, MouseEventArgs e)
     {
+        if (_playing)
+        {
+            if (_playMouseLook)
+            {
+                var current = e.GetPosition(SceneViewport);
+                var dx = current.X - _lastLookMousePos.X;
+                var dy = current.Y - _lastLookMousePos.Y;
+                _lastLookMousePos = current;
+                _playerYaw += dx * 0.0055;
+                _playerPitch = Math.Clamp(_playerPitch - dy * 0.0045, -1.1, 1.1);
+                UpdateGameCamera();
+            }
+            return;
+        }
+
         if (!_gizmoDragging || EntityList.SelectedItem is not EntityDocument entity)
         {
             UpdateGizmo();
             return;
         }
         var point = e.GetPosition(SceneViewport);
-        var dx = point.X - _gizmoDragStart.X;
-        var dy = point.Y - _gizmoDragStart.Y;
+        var moveDx = point.X - _gizmoDragStart.X;
+        var moveDy = point.Y - _gizmoDragStart.Y;
         switch (TransformTool.SelectedIndex)
         {
             case 1:
-                entity.RotationY = _gizmoRotation + dx * 0.8;
+                entity.RotationY = _gizmoRotation + moveDx * 0.8;
                 break;
             case 2:
-                entity.ModelScale = Math.Clamp(_gizmoScale * Math.Exp(-dy * 0.01), 0.05, 10);
+                entity.ModelScale = Math.Clamp(_gizmoScale * Math.Exp(-moveDy * 0.01), 0.05, 10);
                 break;
             default:
                 if (SceneViewport.Camera is WpfPerspectiveCamera camera && SceneViewport.ActualHeight > 0)
@@ -556,12 +1021,12 @@ public partial class MainWindow : Window
                     if (right.LengthSquared < 1e-8) return;
                     right.Normalize();
                     var screenUp = Vector3D.CrossProduct(right, look);
-                    var center = new Point3D(_gizmoEntityX * 2, entity.ModelY + 0.75, _gizmoEntityY * 2);
+                    var center = new Point3D(SceneMetrics.GridToWorld(_gizmoEntityX), entity.ModelY + 0.75, SceneMetrics.GridToWorld(_gizmoEntityY));
                     var depth = Math.Max(0.1, Vector3D.DotProduct(center - camera.Position, look));
                     var worldPerPixel = 2 * depth * Math.Tan(camera.FieldOfView * Math.PI / 360) / SceneViewport.ActualHeight;
-                    var delta = (right * dx - screenUp * dy) * worldPerPixel;
-                    entity.X = _gizmoEntityX + delta.X / 2;
-                    entity.Y = _gizmoEntityY + delta.Z / 2;
+                    var delta = (right * moveDx - screenUp * moveDy) * worldPerPixel;
+                    entity.X = _gizmoEntityX + SceneMetrics.WorldToGrid(delta.X);
+                    entity.Y = _gizmoEntityY + SceneMetrics.WorldToGrid(delta.Z);
                 }
                 break;
         }
@@ -574,6 +1039,16 @@ public partial class MainWindow : Window
 
     private void SceneViewport_MouseUp(object sender, MouseButtonEventArgs e)
     {
+        if (_playing)
+        {
+            if (_playMouseLook && e.ChangedButton == MouseButton.Right)
+            {
+                _playMouseLook = false;
+                Mouse.Capture(null);
+            }
+            return;
+        }
+
         if (!_gizmoDragging || e.ChangedButton != MouseButton.Left)
         {
             UpdateGizmo();
@@ -594,7 +1069,10 @@ public partial class MainWindow : Window
     {
         _updatingInspector = true;
         EntityX.Text = entity.X.ToString("0.##", CultureInfo.InvariantCulture);
+        EntityModelY.Text = entity.ModelY.ToString("0.##", CultureInfo.InvariantCulture);
         EntityZ.Text = entity.Y.ToString("0.##", CultureInfo.InvariantCulture);
+        EntityRotationY.Text = entity.RotationY.ToString("0.##", CultureInfo.InvariantCulture);
+        EntityScale.Text = entity.ModelScale.ToString("0.##", CultureInfo.InvariantCulture);
         _updatingInspector = false;
     }
 
@@ -631,32 +1109,69 @@ public partial class MainWindow : Window
         {
             ProjectFiles.SaveMap(_activeMapFile, _map);
             _dirty = false;
-            StatusText.Text = $"Guardado · {Path.GetFileName(_activeMapFile)}";
+            SetStatus($"Guardado · {Path.GetFileName(_activeMapFile)}");
+            LogInfo($"Mapa guardado: {Path.GetFileName(_activeMapFile)}");
         }
         catch (Exception ex) { ShowError("No se pudo guardar el mapa", ex); }
     }
 
-    private void AddEntity_Click(object sender, RoutedEventArgs e)
+    private void AddEntityByKind(string kind, string labelPrefix)
     {
         if (_map is null) return;
-        var entity = new EntityDocument { Kind = "prop", Label = $"Entity {_map.Entities.Count + 1}", X = _map.Spawn.X + 1, Y = _map.Spawn.Y + 1 };
+        RecordUndoSnapshot();
+        var entity = new EntityDocument
+        {
+            Kind = kind,
+            Label = $"{labelPrefix} {_map.Entities.Count + 1}",
+            X = _map.Spawn.X + 1,
+            Y = _map.Spawn.Y + 1
+        };
         _map.Entities.Add(entity);
         RefreshEntities(entity);
         MarkDirty();
+        LogInfo($"Entidad añadida: {entity.Label} ({kind})");
+    }
+
+    private void AddEntity_Click(object sender, RoutedEventArgs e) => AddEntityByKind("prop", "Prop");
+    private void AddNpc_Click(object sender, RoutedEventArgs e) => AddEntityByKind("npc", "NPC");
+    private void AddEnemy_Click(object sender, RoutedEventArgs e) => AddEntityByKind("enemy", "Enemigo");
+    private void AddSwitch_Click(object sender, RoutedEventArgs e) => AddEntityByKind("switch", "Interruptor");
+    private void AddItem_Click(object sender, RoutedEventArgs e) => AddEntityByKind("item", "Item");
+
+    private void DuplicateEntity_Click(object sender, RoutedEventArgs e)
+    {
+        if (_map is null || EntityList.SelectedItem is not EntityDocument entity) return;
+        RecordUndoSnapshot();
+        var copy = entity.Clone();
+        copy.X += 0.5;
+        copy.Y += 0.5;
+        _map.Entities.Add(copy);
+        RefreshEntities(copy);
+        MarkDirty();
+        LogInfo($"Entidad duplicada: {copy.Label}");
     }
 
     private void DeleteEntity_Click(object sender, RoutedEventArgs e)
     {
         if (_map is null || EntityList.SelectedItem is not EntityDocument entity) return;
+        RecordUndoSnapshot();
         _map.Entities.Remove(entity);
+        RemoveAndDisposeEntityModel(entity);
         RefreshEntities(null);
         MarkDirty();
+        LogInfo($"Entidad eliminada: {entity.Label}");
     }
 
     private void AddLight_Click(object sender, RoutedEventArgs e)
     {
         if (_map is null) return;
-        if (_map.Lighting.PointLights.Count >= 7) { StatusText.Text = "Esta escena ya usa el máximo de siete luces puntuales."; return; }
+        if (_map.Lighting.PointLights.Count >= SceneMetrics.MaxPointLights)
+        {
+            SetStatus("Esta escena ya usa el máximo de siete luces puntuales.");
+            LogWarn("Límite de 7 luces puntuales alcanzado.");
+            return;
+        }
+        RecordUndoSnapshot();
         var rows = _map.Grid.Count;
         var columns = rows == 0 ? 0 : _map.Grid.Max(row => row.Count);
         _map.Lighting.PointLights.Add(new PointLightDocument { X = columns, Y = 2.2, Z = rows, Color = "#ffbd75", Range = 10, Intensity = 1.2 });
@@ -665,36 +1180,56 @@ public partial class MainWindow : Window
         LightList.SelectedIndex = _map.Lighting.PointLights.Count - 1;
         RenderScene();
         MarkDirty();
+        LogInfo("Luz puntual añadida.");
     }
 
     private void SyncLightingFields()
     {
         if (_map is null) return;
         _updatingInspector = true;
+        BackgroundColorBox.Text = HexColorHelper.FormatRgbHex(
+            (byte)Math.Clamp(_map.Atmosphere.ClearR, 0, 255),
+            (byte)Math.Clamp(_map.Atmosphere.ClearG, 0, 255),
+            (byte)Math.Clamp(_map.Atmosphere.ClearB, 0, 255));
+        LightingModeBox.SelectedItem = LightingModeBox.Items.OfType<ComboBoxItem>()
+            .FirstOrDefault(i => string.Equals(i.Content?.ToString(), _map.Lighting.Mode, StringComparison.OrdinalIgnoreCase))
+            ?? LightingModeBox.Items.OfType<ComboBoxItem>().FirstOrDefault();
         SunColor.Text = _map.Lighting.Color;
         SunIntensity.Text = _map.Lighting.Intensity.ToString("0.##", CultureInfo.InvariantCulture);
         SunYaw.Text = _map.Lighting.Yaw.ToString("0.##", CultureInfo.InvariantCulture);
         SunElevation.Text = _map.Lighting.Elevation.ToString("0.##", CultureInfo.InvariantCulture);
         AmbientLevel.Text = _map.Lighting.Ambient.ToString("0.##", CultureInfo.InvariantCulture);
-        DynamicShadows.IsChecked = _map.Lighting.Shadows && _map.Lighting.Mode != "baked";
+        LightMultiplier.Text = _map.Atmosphere.LightMul.ToString("0.##", CultureInfo.InvariantCulture);
+        ShadowResolutionBox.Text = _map.Lighting.ShadowResolution.ToString(CultureInfo.InvariantCulture);
+        DynamicShadows.IsChecked = _map.Lighting.Shadows;
         _updatingInspector = false;
     }
 
     private void LightingProperty_Changed(object sender, RoutedEventArgs e)
     {
         if (_updatingInspector || _map is null) return;
-        if (!TryParseRgbHex(SunColor.Text, out var color))
+        if (!HexColorHelper.TryParseRgbHex(SunColor.Text, out var r, out var g, out var b))
         {
-            StatusText.Text = "Color inválido. Usá un hexadecimal RGB como #fff1d0.";
+            SetStatus("Color de sol inválido. Usá #RRGGBB como #fff1d0.");
             return;
         }
+        if (HexColorHelper.TryParseRgbHex(BackgroundColorBox.Text, out var br, out var bg, out var bb))
+        {
+            _map.Atmosphere.ClearR = br;
+            _map.Atmosphere.ClearG = bg;
+            _map.Atmosphere.ClearB = bb;
+        }
+        RecordUndoSnapshot();
+        if (LightingModeBox.SelectedItem is ComboBoxItem modeItem && modeItem.Content is string modeText)
+            _map.Lighting.Mode = modeText;
         if (double.TryParse(SunIntensity.Text, CultureInfo.InvariantCulture, out var intensity)) _map.Lighting.Intensity = Math.Clamp(intensity, 0, 3);
         if (double.TryParse(SunYaw.Text, CultureInfo.InvariantCulture, out var yaw)) _map.Lighting.Yaw = yaw;
         if (double.TryParse(SunElevation.Text, CultureInfo.InvariantCulture, out var elevation)) _map.Lighting.Elevation = Math.Clamp(elevation, 0.08, 1.5);
         if (double.TryParse(AmbientLevel.Text, CultureInfo.InvariantCulture, out var ambient)) _map.Lighting.Ambient = Math.Clamp(ambient, 0.02, 1);
-        _map.Lighting.Color = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+        if (double.TryParse(LightMultiplier.Text, CultureInfo.InvariantCulture, out var lightMul)) _map.Atmosphere.LightMul = Math.Clamp(lightMul, 0, 3);
+        if (int.TryParse(ShadowResolutionBox.Text, CultureInfo.InvariantCulture, out var shadowRes)) _map.Lighting.ShadowResolution = Math.Clamp(shadowRes, 256, 4096);
+        _map.Lighting.Color = HexColorHelper.FormatRgbHex(r, g, b);
         _map.Lighting.Shadows = DynamicShadows.IsChecked == true;
-        if (!_map.Lighting.Shadows) _map.Lighting.Mode = "realtime";
         RenderScene();
         MarkDirty();
     }
@@ -702,15 +1237,20 @@ public partial class MainWindow : Window
     private void DeleteLight_Click(object sender, RoutedEventArgs e)
     {
         if (_map is null || LightList.SelectedItem is not PointLightDocument light) return;
+        RecordUndoSnapshot();
         _map.Lighting.PointLights.Remove(light);
         LightList.ItemsSource = null;
         LightList.ItemsSource = _map.Lighting.PointLights;
         LightList.SelectedIndex = Math.Min(_map.Lighting.PointLights.Count - 1, 0);
-        _updatingInspector = true;
-        LightX.Text = LightY.Text = LightZ.Text = LightRange.Text = LightIntensity.Text = LightColor.Text = "";
-        _updatingInspector = false;
+        if (LightList.SelectedItem is not PointLightDocument)
+        {
+            _updatingInspector = true;
+            LightX.Text = LightY.Text = LightZ.Text = LightRange.Text = LightIntensity.Text = LightColor.Text = "";
+            _updatingInspector = false;
+        }
         RenderScene();
         MarkDirty();
+        LogInfo("Luz puntual eliminada.");
     }
 
     private void LightList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -727,22 +1267,24 @@ public partial class MainWindow : Window
         }
         else LightX.Text = LightY.Text = LightZ.Text = LightRange.Text = LightIntensity.Text = LightColor.Text = "";
         _updatingInspector = false;
+        UpdateGizmo();
     }
 
     private void PointLightProperty_Changed(object sender, RoutedEventArgs e)
     {
         if (_updatingInspector || LightList.SelectedItem is not PointLightDocument light) return;
-        if (!TryParseRgbHex(LightColor.Text, out var color))
+        if (!HexColorHelper.TryParseRgbHex(LightColor.Text, out var r, out var g, out var b))
         {
-            StatusText.Text = "Color inválido. Usá un hexadecimal RGB como #ffbd75.";
+            SetStatus("Color inválido. Usá un hexadecimal RGB como #ffbd75.");
             return;
         }
+        RecordUndoSnapshot();
         if (double.TryParse(LightX.Text, CultureInfo.InvariantCulture, out var x)) light.X = x;
         if (double.TryParse(LightY.Text, CultureInfo.InvariantCulture, out var y)) light.Y = y;
         if (double.TryParse(LightZ.Text, CultureInfo.InvariantCulture, out var z)) light.Z = z;
         if (double.TryParse(LightRange.Text, CultureInfo.InvariantCulture, out var range)) light.Range = Math.Clamp(range, 0.25, 100);
         if (double.TryParse(LightIntensity.Text, CultureInfo.InvariantCulture, out var intensity)) light.Intensity = Math.Clamp(intensity, 0, 3);
-        light.Color = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+        light.Color = HexColorHelper.FormatRgbHex(r, g, b);
         LightList.Items.Refresh();
         RenderScene();
         MarkDirty();
@@ -750,26 +1292,113 @@ public partial class MainWindow : Window
 
     private void ImportModel_Click(object sender, RoutedEventArgs e)
     {
-        if (_projectFile is null || EntityList.SelectedItem is not EntityDocument entity) { StatusText.Text = "Seleccioná una entidad antes de importar un modelo."; return; }
+        if (_projectFile is null || EntityList.SelectedItem is not EntityDocument entity)
+        {
+            SetStatus("Seleccioná una entidad antes de importar un modelo.");
+            return;
+        }
         var dialog = new OpenFileDialog { Filter = "Modelos 3D|*.obj;*.fbx;*.gltf;*.glb;*.dae;*.stl|Wavefront OBJ|*.obj|glTF|*.gltf;*.glb|Todos los archivos|*.*", Title = "Importar modelo a la entidad" };
         if (dialog.ShowDialog(this) != true) return;
         try
         {
+            RecordUndoSnapshot();
             var projectRoot = Path.GetDirectoryName(_projectFile)!;
             var targetDirectory = Path.Combine(projectRoot, "assets", "models");
             Directory.CreateDirectory(targetDirectory);
             var target = Path.Combine(targetDirectory, Path.GetFileName(dialog.FileName));
             File.Copy(dialog.FileName, target, true);
-            _modelCache.Remove(Path.GetFullPath(target));
-            _entityModels.Remove(entity);
+            var fullTarget = Path.GetFullPath(target);
+            if (_modelCache.Remove(fullTarget, out var oldScene))
+                DisposeIfPossible(oldScene);
+            RemoveAndDisposeEntityModel(entity);
             CopyModelDependencies(dialog.FileName, targetDirectory);
             entity.Model = Path.GetRelativePath(projectRoot, target).Replace('\\', '/');
+            EntityModelText.Text = entity.Model;
+            RefreshAssets();
             RenderScene();
             MarkDirty();
-            StatusText.Text = $"Modelo importado · {Path.GetFileName(target)} · guardá el mapa para conservarlo.";
+            SetStatus($"Modelo importado · {Path.GetFileName(target)}");
+            LogInfo($"Modelo importado: {entity.Model}");
         }
         catch (Exception ex) { ShowError("No se pudo importar el modelo", ex); }
     }
+
+    private void ClearModel_Click(object sender, RoutedEventArgs e)
+    {
+        if (EntityList.SelectedItem is not EntityDocument entity || string.IsNullOrWhiteSpace(entity.Model)) return;
+        RecordUndoSnapshot();
+        entity.Model = null;
+        RemoveAndDisposeEntityModel(entity);
+        EntityModelText.Text = "Sin modelo (bloque)";
+        RenderScene();
+        MarkDirty();
+        SetStatus("Modelo quitado · la entidad vuelve a mostrarse como bloque.");
+    }
+
+    private void RefreshAssets_Click(object sender, RoutedEventArgs e) => RefreshAssets();
+
+    private void RefreshAssets()
+    {
+        AssetList.Items.Clear();
+        if (_projectFile is null) return;
+        var projectRoot = Path.GetDirectoryName(_projectFile)!;
+        var assetsDir = Path.Combine(projectRoot, "assets");
+        if (!Directory.Exists(assetsDir)) return;
+
+        foreach (var file in Directory.EnumerateFiles(assetsDir, "*.*", SearchOption.AllDirectories).OrderBy(f => f))
+        {
+            var ext = Path.GetExtension(file);
+            if (!AssetExtensions.Contains(ext)) continue;
+            var rel = Path.GetRelativePath(projectRoot, file).Replace('\\', '/');
+            var kb = new FileInfo(file).Length / 1024.0;
+            AssetList.Items.Add(new AssetEntry(rel, ext, kb));
+        }
+    }
+
+    private void AssignAsset_Click(object sender, RoutedEventArgs e) => AssignSelectedAsset();
+
+    private void AssetList_MouseDoubleClick(object sender, MouseButtonEventArgs e) => AssignSelectedAsset();
+
+    private void AssignSelectedAsset()
+    {
+        if (AssetList.SelectedItem is not AssetEntry asset) return;
+        if (!ModelExtensions.Contains(asset.Extension))
+        {
+            SetStatus("Solo los modelos 3D (.fbx, .obj, .gltf, .glb, .dae, .stl) pueden asignarse a una entidad.");
+            return;
+        }
+        if (EntityList.SelectedItem is not EntityDocument entity)
+        {
+            SetStatus("Seleccioná una entidad antes de asignar un modelo.");
+            return;
+        }
+        RecordUndoSnapshot();
+        RemoveAndDisposeEntityModel(entity);
+        entity.Model = asset.RelativePath;
+        EntityModelText.Text = entity.Model;
+        RenderScene();
+        MarkDirty();
+        LogInfo($"Modelo asignado a '{entity.Label}': {asset.RelativePath}");
+    }
+
+    private void ValidateScene_Click(object sender, RoutedEventArgs e)
+    {
+        if (_map is null) return;
+        var projectRoot = _projectFile is null ? null : Path.GetDirectoryName(_projectFile);
+        var issues = MapValidator.Validate(_map, projectRoot);
+        BottomTabs.SelectedIndex = 1; // Switch to Consola tab
+        if (issues.Count == 0)
+        {
+            LogInfo($"Validación OK: '{_map.Name}' no tiene errores ni advertencias.");
+            SetStatus("Validación completada sin problemas.");
+            return;
+        }
+        foreach (var issue in issues)
+            _log.Write(issue.Level, issue.Message);
+        SetStatus($"Validación completada: {issues.Count} observación(es) en Consola.");
+    }
+
+    private void ClearConsole_Click(object sender, RoutedEventArgs e) => _log.Clear();
 
     private static void CopyModelDependencies(string sourceModel, string targetDirectory)
     {
@@ -828,7 +1457,12 @@ public partial class MainWindow : Window
         var entity = EntityList.SelectedItem as EntityDocument;
         EntityLabel.Text = entity?.Label ?? "";
         EntityX.Text = entity?.X.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
+        EntityModelY.Text = entity?.ModelY.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
         EntityZ.Text = entity?.Y.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
+        EntityRotationY.Text = entity?.RotationY.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
+        EntityScale.Text = entity?.ModelScale.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
+        EntityDialog.Text = entity?.Dialog ?? "";
+        EntityModelText.Text = string.IsNullOrWhiteSpace(entity?.Model) ? "Sin modelo (bloque)" : entity.Model;
         EntityKind.SelectedItem = EntityKind.Items.OfType<ComboBoxItem>().FirstOrDefault(item => string.Equals(item.Content?.ToString(), entity?.Kind, StringComparison.OrdinalIgnoreCase));
         _updatingInspector = false;
         UpdateGizmo();
@@ -844,6 +1478,13 @@ public partial class MainWindow : Window
             MarkDirty();
             return;
         }
+        if (sender == EntityDialog)
+        {
+            entity.Dialog = EntityDialog.Text;
+            MarkDirty();
+            return;
+        }
+        RecordUndoSnapshot();
         if (sender == EntityKind && EntityKind.SelectedItem is ComboBoxItem item) entity.Kind = item.Content?.ToString() ?? "prop";
         EntityList.Items.Refresh();
         RenderScene();
@@ -853,10 +1494,32 @@ public partial class MainWindow : Window
     private void EntityPosition_Changed(object sender, RoutedEventArgs e)
     {
         if (_updatingInspector || EntityList.SelectedItem is not EntityDocument entity) return;
+        RecordUndoSnapshot();
         if (double.TryParse(EntityX.Text, CultureInfo.InvariantCulture, out var x)) entity.X = x;
+        if (double.TryParse(EntityModelY.Text, CultureInfo.InvariantCulture, out var modelY)) entity.ModelY = modelY;
         if (double.TryParse(EntityZ.Text, CultureInfo.InvariantCulture, out var z)) entity.Y = z;
-        RenderScene();
+        if (double.TryParse(EntityRotationY.Text, CultureInfo.InvariantCulture, out var rotY)) entity.RotationY = rotY;
+        if (double.TryParse(EntityScale.Text, CultureInfo.InvariantCulture, out var scale)) entity.ModelScale = Math.Clamp(scale, 0.05, 10);
+        if (_entityModels.TryGetValue(entity, out var model))
+            model.Transform = EntityTransform(entity, model is SceneNodeGroupModel3D);
+        UpdateGizmo();
+        SceneViewport.InvalidateRender();
         MarkDirty();
+    }
+
+    private void FocusSelectedOrScene()
+    {
+        if (EntityList.SelectedItem is EntityDocument entity && SceneViewport.Camera is not null)
+        {
+            var center = new Point3D(SceneMetrics.GridToWorld(entity.X), entity.ModelY + 0.75, SceneMetrics.GridToWorld(entity.Y));
+            var offset = new Vector3D(5.5, 4.2, 6.5);
+            SceneViewport.Camera.Position = center + offset;
+            SceneViewport.Camera.LookDirection = -offset;
+            SceneViewport.InvalidateRender();
+            UpdateGizmo();
+            return;
+        }
+        FrameScene_Click(this, new RoutedEventArgs());
     }
 
     private void FrameScene_Click(object sender, RoutedEventArgs e)
@@ -876,23 +1539,24 @@ public partial class MainWindow : Window
     private void MarkDirty()
     {
         _dirty = true;
-        StatusText.Text = "Cambios sin guardar · Archivo → Guardar mapa";
+        SetStatus("Cambios sin guardar · Ctrl+S o Archivo → Guardar mapa");
     }
 
-    private bool ConfirmDiscardChanges() => !_dirty || MessageBox.Show(this, "Hay cambios sin guardar. ¿Descartarlos?", "Cambios sin guardar", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+    private bool ConfirmDiscardChanges() =>
+        !_dirty || MessageBox.Show(this, "Hay cambios sin guardar. ¿Descartarlos?", "Cambios sin guardar", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e) => e.Cancel = !ConfirmDiscardChanges();
-    private void UpdateStatus() => StatusText.Text = $"Mapa cargado · {_map?.Name}";
+    private void UpdateStatus() => SetStatus($"Mapa cargado · {_map?.Name}");
     private void Exit_Click(object sender, RoutedEventArgs e) => Close();
-    private void ShowError(string title, Exception ex) => MessageBox.Show(this, ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
-    private static bool TryParseRgbHex(string value, out MediaColor color)
+    private void ShowError(string title, Exception ex)
     {
-        color = MediaColor.FromRgb(255, 220, 175);
-        var hex = value.Trim();
-        if (hex.StartsWith('#')) hex = hex[1..];
-        if (hex.Length != 6 || !uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var rgb)) return false;
-        color = MediaColor.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
-        return true;
+        LogError($"{title}: {ex.Message}");
+        MessageBox.Show(this, ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
     }
+
     private sealed record MapEntry(string Name, string Path) { public override string ToString() => Name; }
+    private sealed record AssetEntry(string RelativePath, string Extension, double SizeKb)
+    {
+        public override string ToString() => $"{RelativePath}  ({SizeKb:0.#} KB)";
+    }
 }

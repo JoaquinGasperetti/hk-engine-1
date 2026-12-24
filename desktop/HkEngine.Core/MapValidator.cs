@@ -1,0 +1,51 @@
+namespace HkEngine.Core;
+
+public sealed record ValidationIssue(LogLevel Level, string Message);
+
+public static class MapValidator
+{
+    public static List<ValidationIssue> Validate(MapDocument map, string? projectRoot)
+    {
+        var issues = new List<ValidationIssue>();
+        if (map.Grid.Count == 0 || map.Grid.All(r => r.Count == 0))
+        {
+            issues.Add(new(LogLevel.Error, "El mapa no tiene grilla definida."));
+            return issues;
+        }
+
+        if (!GridCollision.CanWalk(map, map.Spawn.X, map.Spawn.Y))
+            issues.Add(new(LogLevel.Warn, $"El Spawn ({map.Spawn.X:0.##}, {map.Spawn.Y:0.##}) está dentro de un muro o fuera del mapa."));
+
+        foreach (var entity in map.Entities)
+        {
+            if (string.IsNullOrWhiteSpace(entity.Label))
+                issues.Add(new(LogLevel.Warn, $"Hay una entidad de tipo '{entity.Kind}' sin nombre."));
+
+            if (!string.IsNullOrWhiteSpace(entity.Model) && !string.IsNullOrWhiteSpace(projectRoot))
+            {
+                var fullPath = Path.GetFullPath(Path.Combine(projectRoot, entity.Model.Replace('/', Path.DirectorySeparatorChar)));
+                if (!File.Exists(fullPath))
+                    issues.Add(new(LogLevel.Error, $"Entidad '{entity.Label}': no existe el modelo '{entity.Model}'."));
+            }
+
+            if (entity.ModelScale <= 0)
+                issues.Add(new(LogLevel.Warn, $"Entidad '{entity.Label}': escala inválida ({entity.ModelScale:0.##})."));
+        }
+
+        if (map.Lighting.PointLights.Count > SceneMetrics.MaxPointLights)
+            issues.Add(new(LogLevel.Warn, $"La escena tiene {map.Lighting.PointLights.Count} luces puntuales; el viewport solo renderiza las primeras {SceneMetrics.MaxPointLights}."));
+
+        if (!HexColorHelper.TryParseRgbHex(map.Lighting.Color, out _, out _, out _))
+            issues.Add(new(LogLevel.Warn, $"Color del sol inválido: '{map.Lighting.Color}'."));
+
+        foreach (var light in map.Lighting.PointLights)
+        {
+            if (!HexColorHelper.TryParseRgbHex(light.Color, out _, out _, out _))
+                issues.Add(new(LogLevel.Warn, $"Una luz puntual tiene color inválido: '{light.Color}'."));
+            if (light.Range <= 0)
+                issues.Add(new(LogLevel.Warn, "Hay una luz puntual con alcance <= 0."));
+        }
+
+        return issues;
+    }
+}

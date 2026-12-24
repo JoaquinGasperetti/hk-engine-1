@@ -1,14 +1,22 @@
-dist/
+# .NET build outputs
 bin/
 obj/
+publish/
 desktop/publish/
-__pycache__/
-*.pyc
-*.iso
-ATHA_000.01
+dist/
+build/
+TestResults/
+*.nupkg
+
+# Visual Studio / Rider / OS
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
 .DS_Store
 Thumbs.db
-*.exe
-build/
-*.spec
+
+# Local editor state
 .hk_workspaces.json
