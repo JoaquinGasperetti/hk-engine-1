@@ -65,6 +65,9 @@ public sealed class ScriptContext
     public void DestroySelf() => Session.DestroyEntity(Entity);
 }
 
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class SerializeFieldAttribute : Attribute { }
+
 public abstract class HkScript
 {
     public virtual void OnStart(ScriptContext ctx) { }
@@ -90,6 +93,8 @@ using HkEngine.Core;
 
 public class {{SanitizeClassName(className)}} : HkScript
 {
+    public double VelocidadRotacion = 45.0;
+    public string Mensaje = "¡Hola desde HkScript!";
     private double _tiempo;
 
     public override void OnStart(ScriptContext ctx)
@@ -101,12 +106,12 @@ public class {{SanitizeClassName(className)}} : HkScript
     {
         _tiempo += dt;
         // Ejemplo: rotar suavemente el objeto
-        ctx.RotationY += 45.0 * dt;
+        ctx.RotationY += VelocidadRotacion * dt;
     }
 
     public override void OnInteract(ScriptContext ctx)
     {
-        ctx.ShowDialog(ctx.Entity.Label, $"¡Interactuaste después de {_tiempo:0.#}s!");
+        ctx.ShowDialog(ctx.Entity.Label, $"{Mensaje} ({_tiempo:0.#}s)");
     }
 }
 """;

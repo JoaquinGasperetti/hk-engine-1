@@ -87,6 +87,7 @@ public sealed class PointLightDocument
 
 public sealed class EntityDocument
 {
+    public bool Enabled { get; set; } = true;
     public string Kind { get; set; } = "prop";
     public double X { get; set; }
     public double Y { get; set; }
@@ -100,10 +101,12 @@ public sealed class EntityDocument
     public double PatrolDistance { get; set; }
     public double PatrolSpeed { get; set; } = 1.5;
     public string? Script { get; set; }
+    public Dictionary<string, string>? ScriptProperties { get; set; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 
     public EntityDocument Clone() => new()
     {
+        Enabled = Enabled,
         Kind = Kind,
         X = X,
         Y = Y,
@@ -117,6 +120,7 @@ public sealed class EntityDocument
         PatrolDistance = PatrolDistance,
         PatrolSpeed = PatrolSpeed,
         Script = Script,
+        ScriptProperties = ScriptProperties is null ? null : new Dictionary<string, string>(ScriptProperties),
         Extra = Extra is null ? null : new Dictionary<string, JsonElement>(Extra)
     };
 

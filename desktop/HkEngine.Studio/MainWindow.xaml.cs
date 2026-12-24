@@ -44,6 +44,7 @@ public partial class MainWindow : Window
     private ScriptHost? _scriptHost;
     private string? _currentContentFolder;
     private bool _buildingContentTree;
+    private Point _assetDragStart;
     private readonly HashSet<Key> _pressedKeys = [];
     private readonly HashSet<Key> _editorKeys = [];
     private readonly DispatcherTimer _gameTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
@@ -765,6 +766,7 @@ public partial class MainWindow : Window
 
         foreach (var entity in _map.Entities)
         {
+            if (!entity.Enabled) { RemoveAndDisposeEntityModel(entity); continue; }
             if (!string.IsNullOrWhiteSpace(entity.Model))
             {
                 AddModel(entity);
@@ -2497,6 +2499,216 @@ public partial class MainWindow : Window
         catch (Exception ex) { ShowError("No se pudo colocar el prefab", ex); }
     }
 
+    private void RebuildScriptPropertiesUi(EntityDocument? entity)
+    {
+        ScriptPropertiesPanel.Children.Clear();
+        if (entity is null || string.IsNullOrWhiteSpace(entity.Script) || _projectFile is null) return;
+        var full = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(_projectFile)!, entity.Script.Replace('/', Path.DirectorySeparatorChar)));
+        var fields = ScriptFieldParser.ParseFile(full);
+        if (fields.Count == 0)
+        {
+            ScriptPropertiesPanel.Children.Add(new TextBlock
+            {
+                Text = "Sin campos públicos editables.",
+                FontSize = 10,
+                Foreground = new SolidColorBrush(MediaColor.FromRgb(120, 134, 155))
+            });
+            return;
+        }
+
+        foreach (var field in fields)
+        {
+            var currentVal = entity.ScriptProperties is not null && entity.ScriptProperties.TryGetValue(field.Name, out var saved)
+                ? saved
+                : field.DefaultValue;
+
+            var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+            row.Children.Add(new TextBlock
+            {
+                Text = field.Name,
+                Width = 115,
+                FontSize = 10,
+                Foreground = new SolidColorBrush(MediaColor.FromRgb(180, 194, 214)),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = $"{field.TypeName} {field.Name}"
+            });
+
+            if (field.TypeName == "bool")
+            {
+                var cb = new CheckBox
+                {
+                    IsChecked = bool.TryParse(currentVal, out var b) && b,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                cb.Checked += (_, _) => SetScriptProperty(entity, field.Name, "true");
+                cb.Unchecked += (_, _) => SetScriptProperty(entity, field.Name, "false");
+                row.Children.Add(cb);
+            }
+            else
+            {
+                var tb = new TextBox
+                {
+                    Text = currentVal,
+                    FontSize = 10,
+                    Padding = new Thickness(4, 2, 4, 2)
+                };
+                tb.LostFocus += (_, _) => SetScriptProperty(entity, field.Name, tb.Text);
+                row.Children.Add(tb);
+            }
+            ScriptPropertiesPanel.Children.Add(row);
+        }
+    }
+
+    private void SetScriptProperty(EntityDocument entity, string name, string value)
+    {
+        entity.ScriptProperties ??= new Dictionary<string, string>(StringComparer.Ordinal);
+        entity.ScriptProperties[name] = value;
+        MarkDirty();
+    }
+
+    private void AssetList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e) =>
+        _assetDragStart = e.GetPosition(AssetList);
+
+    private void AssetList_PreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed) return;
+        var pos = e.GetPosition(AssetList);
+        if (Math.Abs(pos.X - _assetDragStart.X) < 6 && Math.Abs(pos.Y - _assetDragStart.Y) < 6) return;
+        if (AssetList.SelectedItem is not AssetEntry asset || asset.IsFolder) return;
+        DragDrop.DoDragDrop(AssetList, new DataObject("HkAssetEntry", asset), DragDropEffects.Copy);
+    }
+
+    private void AssetDropTarget_DragOver(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent("HkAssetEntry"))
+        {
+            e.Effects = DragDropEffects.Copy;
+            e.Handled = true;
+        }
+    }
+
+    private void Inspector_Drop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData("HkAssetEntry") is not AssetEntry asset) return;
+        if (EntityList.SelectedItem is not EntityDocument entity)
+        {
+            SetStatus("Seleccioná un GameObject antes de soltar un script o modelo.");
+            return;
+        }
+        ApplyDroppedAssetToEntity(asset, entity);
+        e.Handled = true;
+    }
+
+    private void EntityList_Drop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData("HkAssetEntry") is not AssetEntry asset) return;
+        var ext = Path.GetExtension(asset.FullPath).ToLowerInvariant();
+        if (ext == ".hkobj")
+        {
+            PlacePrefabInLevel(asset.FullPath);
+            e.Handled = true;
+            return;
+        }
+        var target = FindEntityUnderDrop(e) ?? EntityList.SelectedItem as EntityDocument;
+        if (target is not null)
+        {
+            EntityList.SelectedItem = target;
+            ApplyDroppedAssetToEntity(asset, target);
+        }
+        e.Handled = true;
+    }
+
+    private void Viewport_Drop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData("HkAssetEntry") is not AssetEntry asset || _map is null) return;
+        var ext = Path.GetExtension(asset.FullPath).ToLowerInvariant();
+        if (ext == ".hkobj")
+        {
+            PlacePrefabInLevel(asset.FullPath);
+        }
+        else if (ModelExtensions.Contains(ext))
+        {
+            RecordUndoSnapshot();
+            var created = new EntityDocument
+            {
+                Kind = "prop",
+                Label = asset.DisplayName,
+                X = Math.Round(_map.Spawn.X + 1.0, 2),
+                Y = Math.Round(_map.Spawn.Y, 2),
+                Model = asset.RelativePath,
+                ModelScale = 1.0
+            };
+            _map.Entities.Add(created);
+            EntityList.ItemsSource = null;
+            EntityList.ItemsSource = _map.Entities;
+            EntityList.SelectedItem = created;
+            RenderScene();
+            MarkDirty();
+            LogInfo($"GameObject creado al soltar modelo: {asset.DisplayName}");
+        }
+        else if (ext == ".cs" && EntityList.SelectedItem is EntityDocument sel)
+        {
+            ApplyDroppedAssetToEntity(asset, sel);
+        }
+        else if (ext is ".wav" or ".mp3" or ".wma")
+        {
+            RecordUndoSnapshot();
+            _map.AmbientAudio = asset.RelativePath;
+            AmbientAudioText.Text = _map.AmbientAudio;
+            MarkDirty();
+            LogInfo($"Audio ambiente asignado: {asset.RelativePath}");
+        }
+        e.Handled = true;
+    }
+
+    private EntityDocument? FindEntityUnderDrop(DragEventArgs e)
+    {
+        var element = e.OriginalSource as DependencyObject;
+        while (element is not null)
+        {
+            if (element is ListBoxItem item && item.DataContext is EntityDocument ent)
+                return ent;
+            element = VisualTreeHelper.GetParent(element);
+        }
+        return null;
+    }
+
+    private void ApplyDroppedAssetToEntity(AssetEntry asset, EntityDocument entity)
+    {
+        var ext = Path.GetExtension(asset.FullPath).ToLowerInvariant();
+        if (ext == ".cs")
+        {
+            RecordUndoSnapshot();
+            entity.Script = asset.RelativePath;
+            SelectScriptItem(entity.Script);
+            RebuildScriptPropertiesUi(entity);
+            MarkDirty();
+            LogInfo($"Script '{asset.DisplayName}' añadido a '{entity.Label}'.");
+        }
+        else if (ModelExtensions.Contains(ext))
+        {
+            RecordUndoSnapshot();
+            RemoveAndDisposeEntityModel(entity);
+            entity.Model = asset.RelativePath;
+            EntityModelText.Text = entity.Model;
+            RenderScene();
+            MarkDirty();
+            LogInfo($"Modelo '{asset.DisplayName}' asignado a '{entity.Label}'.");
+        }
+        else if (ImageExtensions.Contains(ext))
+        {
+            var mat = GetSelectedSurfaceMaterial();
+            if (mat is null) return;
+            RecordUndoSnapshot();
+            mat.AlbedoMap = asset.RelativePath;
+            SyncSurfaceMaterialFields();
+            RenderScene();
+            MarkDirty();
+            LogInfo($"Textura Albedo asignada: {asset.RelativePath}");
+        }
+    }
+
     private void ValidateScene_Click(object sender, RoutedEventArgs e)
     {
         if (_map is null) return;
@@ -2571,6 +2783,7 @@ public partial class MainWindow : Window
     {
         _updatingInspector = true;
         var entity = EntityList.SelectedItem as EntityDocument;
+        EntityEnabledCheck.IsChecked = entity?.Enabled ?? true;
         EntityLabel.Text = entity?.Label ?? "";
         EntityX.Text = entity?.X.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
         EntityModelY.Text = entity?.ModelY.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
@@ -2579,6 +2792,7 @@ public partial class MainWindow : Window
         EntityScale.Text = entity?.ModelScale.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
         EntityDialog.Text = entity?.Dialog ?? "";
         SelectScriptItem(entity?.Script);
+        RebuildScriptPropertiesUi(entity);
         SelectTargetMapItem(entity?.TargetMap);
         EntityPatrolBox.Text = entity?.PatrolDistance.ToString("0.##", CultureInfo.InvariantCulture) ?? "0";
         EntityPatrolSpeedBox.Text = (entity?.PatrolSpeed ?? 1.5).ToString("0.##", CultureInfo.InvariantCulture);
@@ -2591,6 +2805,13 @@ public partial class MainWindow : Window
     private void EntityProperty_Changed(object sender, RoutedEventArgs e)
     {
         if (_updatingInspector || EntityList.SelectedItem is not EntityDocument entity) return;
+        if (sender == EntityEnabledCheck)
+        {
+            entity.Enabled = EntityEnabledCheck.IsChecked == true;
+            RenderScene();
+            MarkDirty();
+            return;
+        }
         if (sender == EntityLabel)
         {
             entity.Label = EntityLabel.Text;
@@ -2608,6 +2829,7 @@ public partial class MainWindow : Window
         {
             var selectedScript = EntityScriptBox.SelectedItem as string;
             entity.Script = string.IsNullOrWhiteSpace(selectedScript) || selectedScript == "(ninguno)" ? null : selectedScript.Trim();
+            RebuildScriptPropertiesUi(entity);
             MarkDirty();
             return;
         }

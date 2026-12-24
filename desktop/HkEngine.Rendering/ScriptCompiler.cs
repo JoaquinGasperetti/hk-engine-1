@@ -89,7 +89,7 @@ public static class ScriptCompiler
             return new ScriptCompileResult(true, [], null);
 
         var scriptedEntities = map.Entities
-            .Where(e => !string.IsNullOrWhiteSpace(e.Script))
+            .Where(e => e.Enabled && !string.IsNullOrWhiteSpace(e.Script))
             .ToList();
         if (scriptedEntities.Count == 0)
             return new ScriptCompileResult(true, [], null);
@@ -162,6 +162,7 @@ public static class ScriptCompiler
             {
                 if (Activator.CreateInstance(match) is HkScript instance)
                 {
+                    ApplyScriptProperties(instance, entity.ScriptProperties);
                     var ctx = new ScriptContext(entity, map, session, log, host.RequestMap);
                     instances[entity] = (instance, ctx);
                 }
@@ -195,5 +196,30 @@ public static class ScriptCompiler
         }
 
         return refs.Values.ToList();
+    }
+
+    private static void ApplyScriptProperties(object instance, Dictionary<string, string>? props)
+    {
+        if (props is null || props.Count == 0) return;
+        var type = instance.GetType();
+        foreach (var (name, raw) in props)
+        {
+            var field = type.GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (field is null) continue;
+            try
+            {
+                object? converted = field.FieldType switch
+                {
+                    var t when t == typeof(int) => int.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var iv) ? iv : null,
+                    var t when t == typeof(float) => float.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var fv) ? fv : null,
+                    var t when t == typeof(double) => double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dv) ? dv : null,
+                    var t when t == typeof(bool) => bool.TryParse(raw, out var bv) ? bv : null,
+                    var t when t == typeof(string) => raw,
+                    _ => null
+                };
+                if (converted is not null) field.SetValue(instance, converted);
+            }
+            catch { /* ignore bad inspector override */ }
+        }
     }
 }

@@ -82,7 +82,7 @@ public sealed class PlaySession
 
         foreach (var entity in map.Entities)
         {
-            if (IsKind(entity, "enemy"))
+            if (entity.Enabled && IsKind(entity, "enemy"))
                 _enemies[entity] = new EnemyRuntimeState(entity);
         }
     }
@@ -185,7 +185,7 @@ public sealed class PlaySession
 
         foreach (var entity in _map.Entities)
         {
-            if (_collectedItems.Contains(entity) || _destroyedEntities.Contains(entity)) continue;
+            if (!entity.Enabled || _collectedItems.Contains(entity) || _destroyedEntities.Contains(entity)) continue;
             if (IsKind(entity, "item")) continue;
             if (IsKind(entity, "enemy")) continue; // Enemy collision triggers detection
 
@@ -284,7 +284,7 @@ public sealed class PlaySession
 
         foreach (var entity in _map.Entities)
         {
-            if (_collectedItems.Contains(entity) || _destroyedEntities.Contains(entity)) continue;
+            if (!entity.Enabled || _collectedItems.Contains(entity) || _destroyedEntities.Contains(entity)) continue;
             var isInteractable = IsKind(entity, "item")
                 || IsKind(entity, "switch")
                 || IsKind(entity, "npc")

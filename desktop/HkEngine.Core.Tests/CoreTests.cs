@@ -203,4 +203,23 @@ public sealed class CoreTests
         Assert.Contains("OnUpdate", code);
         Assert.Contains("OnInteract", code);
     }
+
+    [Fact]
+    public void ScriptFieldParser_ExtractsPublicAndSerializeField()
+    {
+        var src = """
+public class Guard : HkScript
+{
+    public double Velocidad = 4.5;
+    public int Vida = 100;
+    public bool Patrulla = true;
+    public string Saludo = "Hola";
+    [SerializeField] private float Rango = 6.2f;
+}
+""";
+        var fields = ScriptFieldParser.ParseFields(src);
+        Assert.Equal(5, fields.Count);
+        Assert.Contains(fields, f => f.Name == "Velocidad" && f.TypeName == "double" && f.DefaultValue == "4.5");
+        Assert.Contains(fields, f => f.Name == "Rango" && f.TypeName == "float" && f.DefaultValue == "6.2");
+    }
 }
