@@ -188,7 +188,7 @@ public partial class MainWindow : Window
             };
             var shape = new MeshBuilder();
             shape.AddBox(new Vector3(0, 0.62f, 0), 0.72f, 1.24f, 0.72f);
-            AddMesh(shape, Material(color, 0.9f, 0.3f), true, EntityTransform(entity, false));
+            _entityModels[entity] = AddMesh(shape, Material(color, 0.9f, 0.3f), true, EntityTransform(entity, false));
         }
 
         var spawn = new MeshBuilder();
@@ -334,7 +334,7 @@ public partial class MainWindow : Window
         SceneViewport.InvalidateRender();
     }
 
-    private void AddMesh(MeshBuilder builder, HelixToolkit.Wpf.SharpDX.Material material, bool castsShadow, Transform3D? transform = null)
+    private MeshGeometryModel3D AddMesh(MeshBuilder builder, HelixToolkit.Wpf.SharpDX.Material material, bool castsShadow, Transform3D? transform = null)
     {
         var model = new MeshGeometryModel3D
         {
@@ -345,6 +345,7 @@ public partial class MainWindow : Window
             IsHitTestVisible = false
         };
         WorldGeometry.Children.Add(model);
+        return model;
     }
 
     private void AddModel(EntityDocument entity)
@@ -529,11 +530,11 @@ public partial class MainWindow : Window
             default:
                 if (SceneViewport.Camera is WpfPerspectiveCamera camera && SceneViewport.ActualHeight > 0)
                 {
-            var look = camera.LookDirection;
-            if (look.LengthSquared < 1e-8) return;
-            look.Normalize();
+                    var look = camera.LookDirection;
+                    if (look.LengthSquared < 1e-8) return;
+                    look.Normalize();
                     var right = Vector3D.CrossProduct(look, camera.UpDirection);
-            if (right.LengthSquared < 1e-8) return;
+                    if (right.LengthSquared < 1e-8) return;
                     right.Normalize();
                     var screenUp = Vector3D.CrossProduct(right, look);
                     var center = new Point3D(_gizmoEntityX * 2, entity.ModelY + 0.75, _gizmoEntityY * 2);
@@ -546,7 +547,7 @@ public partial class MainWindow : Window
                 break;
         }
         SyncSelectedEntityFields(entity);
-        if (_entityModels.TryGetValue(entity, out var model)) model.Transform = EntityTransform(entity, entity.Model is not null);
+        if (_entityModels.TryGetValue(entity, out var model)) model.Transform = EntityTransform(entity, model is SceneNodeGroupModel3D);
         UpdateGizmo();
         SceneViewport.InvalidateRender();
         MarkDirty();
@@ -563,7 +564,7 @@ public partial class MainWindow : Window
         Mouse.Capture(null);
         SceneViewport.IsRotationEnabled = !_playing;
         if (EntityList.SelectedItem is EntityDocument entity && _entityModels.TryGetValue(entity, out var model))
-            model.Transform = EntityTransform(entity, entity.Model is not null);
+            model.Transform = EntityTransform(entity, model is SceneNodeGroupModel3D);
         SceneViewport.InvalidateRender();
         UpdateGizmo();
     }
