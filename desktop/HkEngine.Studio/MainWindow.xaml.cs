@@ -32,6 +32,8 @@ public partial class MainWindow : Window
     private MapDocument? _map;
     private bool _updatingInspector;
     private bool _playing;
+    private bool _dirty;
+    private bool _restoringMapSelection;
     private double _playerX;
     private double _playerZ;
     private double _playerYaw;
@@ -59,6 +61,7 @@ public partial class MainWindow : Window
         SceneViewport.ShowFrameRate = true;
         PreviewKeyDown += Window_PreviewKeyDown;
         PreviewKeyUp += Window_PreviewKeyUp;
+        Closing += Window_Closing;
         _gameTimer.Tick += (_, _) => UpdateGame();
         Closed += (_, _) => _effectsManager.Dispose();
 
@@ -71,12 +74,18 @@ public partial class MainWindow : Window
 
     private void OpenProject_Click(object sender, RoutedEventArgs e)
     {
+        if (!ConfirmDiscardChanges()) return;
         var dialog = new OpenFileDialog { Filter = "Proyecto HK (project.json)|project.json|JSON (*.json)|*.json", Title = "Abrir proyecto de HK Engine" };
-        if (dialog.ShowDialog(this) == true) LoadProject(dialog.FileName);
+        if (dialog.ShowDialog(this) == true)
+        {
+            _dirty = false;
+            LoadProject(dialog.FileName);
+        }
     }
 
     private void NewProject_Click(object sender, RoutedEventArgs e)
     {
+        if (!ConfirmDiscardChanges()) return;
         var dialog = new SaveFileDialog { FileName = "project.json", Filter = "Proyecto HK (project.json)|project.json", Title = "Crear un proyecto HK Engine" };
         if (dialog.ShowDialog(this) != true) return;
         try
@@ -87,6 +96,7 @@ public partial class MainWindow : Window
             ProjectFiles.SaveProject(dialog.FileName, new ProjectDocument { Name = Path.GetFileName(projectRoot), StartMap = "level_01", Platform = "windows", Renderer = "directx11" });
             var grid = Enumerable.Range(0, 12).Select(row => Enumerable.Range(0, 12).Select(column => row == 0 || column == 0 || row == 11 || column == 11 ? 1 : 0).ToList()).ToList();
             ProjectFiles.SaveMap(Path.Combine(projectRoot, "maps", "level_01.json"), new MapDocument { Name = "Level 01", Grid = grid, Spawn = new SpawnDocument { X = 2.5, Y = 2.5 }, Entities = [] });
+            _dirty = false;
             LoadProject(dialog.FileName);
         }
         catch (Exception ex) { ShowError("No se pudo crear el proyecto", ex); }
@@ -112,7 +122,15 @@ public partial class MainWindow : Window
 
     private void MapList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_restoringMapSelection) return;
         if (MapList.SelectedItem is not MapEntry entry) return;
+        if (!ConfirmDiscardChanges())
+        {
+            _restoringMapSelection = true;
+            try { MapList.SelectedItem = MapList.Items.OfType<MapEntry>().FirstOrDefault(item => item.Path == _activeMapFile); }
+            finally { _restoringMapSelection = false; }
+            return;
+        }
         try
         {
             _modelCache.Clear();
@@ -128,6 +146,7 @@ public partial class MainWindow : Window
             SyncLightingFields();
             RenderScene();
             UpdateStatus();
+            _dirty = false;
         }
         catch (Exception ex) { ShowError("No se pudo cargar el mapa", ex); }
     }
@@ -611,6 +630,7 @@ public partial class MainWindow : Window
         try
         {
             ProjectFiles.SaveMap(_activeMapFile, _map);
+            _dirty = false;
             StatusText.Text = $"Guardado · {Path.GetFileName(_activeMapFile)}";
         }
         catch (Exception ex) { ShowError("No se pudo guardar el mapa", ex); }
@@ -853,7 +873,15 @@ public partial class MainWindow : Window
         UpdateGizmo();
     }
 
-    private void MarkDirty() => StatusText.Text = "Cambios sin guardar · Archivo → Guardar mapa";
+    private void MarkDirty()
+    {
+        _dirty = true;
+        StatusText.Text = "Cambios sin guardar · Archivo → Guardar mapa";
+    }
+
+    private bool ConfirmDiscardChanges() => !_dirty || MessageBox.Show(this, "Hay cambios sin guardar. ¿Descartarlos?", "Cambios sin guardar", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+
+    private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e) => e.Cancel = !ConfirmDiscardChanges();
     private void UpdateStatus() => StatusText.Text = $"Mapa cargado · {_map?.Name}";
     private void Exit_Click(object sender, RoutedEventArgs e) => Close();
     private void ShowError(string title, Exception ex) => MessageBox.Show(this, ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
