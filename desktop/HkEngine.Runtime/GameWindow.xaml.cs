@@ -12,6 +12,7 @@ using HelixToolkit.SharpDX;
 using HelixToolkit.SharpDX.Assimp;
 using HelixToolkit.Wpf.SharpDX;
 using HkEngine.Core;
+using HkEngine.Rendering;
 using Microsoft.Win32;
 using SharpDX;
 using MediaColor = System.Windows.Media.Color;
@@ -22,11 +23,13 @@ namespace HkEngine.Runtime;
 public partial class GameWindow : Window
 {
     private readonly DefaultEffectsManager _effectsManager = new();
+    private readonly AmbientAudioPlayer _audio = new();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     private readonly Stopwatch _clock = new();
     private readonly HashSet<Key> _keys = [];
     private readonly Dictionary<string, HelixToolkitScene> _modelCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<EntityDocument, Element3D> _entityModels = new();
+    private readonly Dictionary<EntityDocument, bool> _entityImported = new();
     private readonly List<HelixToolkitScene> _ownedScenes = [];
 
     private string? _projectFile;
@@ -50,6 +53,7 @@ public partial class GameWindow : Window
         Closed += (_, _) =>
         {
             _timer.Stop();
+            _audio.Dispose();
             DisposeResources();
             _effectsManager.Dispose();
         };
@@ -111,6 +115,37 @@ public partial class GameWindow : Window
         }
     }
 
+    private bool LoadMapFromName(string mapName)
+    {
+        if (_projectFile is null || _project is null) return false;
+        var clean = mapName.Trim();
+        if (clean.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            clean = clean[..^5];
+
+        var root = Path.GetDirectoryName(_projectFile)!;
+        var mapPath = Path.Combine(root, "maps", clean + ".json");
+        if (!File.Exists(mapPath))
+        {
+            _session?.ShowDialog("PORTAL", $"No se encontró el mapa '{clean}'.", 3.5);
+            UpdateHud();
+            return false;
+        }
+
+        try
+        {
+            _map = ProjectFiles.LoadMap(mapPath);
+            TitleHudText.Text = $"{_project.Name.ToUpperInvariant()} · {_map.Name}";
+            StartLevel();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _session?.ShowDialog("ERROR", $"No se pudo cargar '{clean}': {ex.Message}", 4.5);
+            UpdateHud();
+            return false;
+        }
+    }
+
     private void StartLevel()
     {
         if (_map is null) return;
@@ -127,6 +162,9 @@ public partial class GameWindow : Window
         UpdateHud();
         UpdateCamera();
 
+        var root = _projectFile is null ? null : Path.GetDirectoryName(_projectFile);
+        _audio.PlayLoop(root, _map.AmbientAudio);
+
         _clock.Restart();
         _lastTimestamp = _clock.ElapsedTicks;
         _timer.Start();
@@ -138,6 +176,7 @@ public partial class GameWindow : Window
         foreach (var model in _entityModels.Values)
             if (model is IDisposable d) d.Dispose();
         _entityModels.Clear();
+        _entityImported.Clear();
         foreach (var scene in _ownedScenes)
             if (scene is IDisposable d) d.Dispose();
         _ownedScenes.Clear();
@@ -172,14 +211,6 @@ public partial class GameWindow : Window
 
         var floorBuilder = new MeshBuilder();
         var wallModels = new Dictionary<int, MeshBuilder>();
-        var wallColors = new Dictionary<int, string>
-        {
-            [1] = "#8995A3",
-            [2] = "#986846",
-            [3] = "#8C3445",
-            [4] = "#3CA874",
-            [5] = "#A48E4E"
-        };
 
         for (var row = 0; row < rows; row++)
         {
@@ -197,14 +228,19 @@ public partial class GameWindow : Window
             }
         }
 
-        AddMesh(floorBuilder, BuildSurfaceMaterial(root, _map.FloorMaterial), true);
+        AddMesh(floorBuilder, SceneRenderer.BuildSurfaceMaterial(root, _map.FloorMaterial), true);
         foreach (var (cell, builder) in wallModels)
         {
             var key = cell.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var wallDoc = _map.WallMaterials.TryGetValue(key, out var wd)
                 ? wd
-                : new SurfaceMaterialDocument { Color = wallColors.GetValueOrDefault(cell, "#8995A3"), Metallic = 0.22, Roughness = 0.78 };
-            AddMesh(builder, BuildSurfaceMaterial(root, wallDoc), true);
+                : new SurfaceMaterialDocument
+                {
+                    Color = SceneRenderer.DefaultWallColors.GetValueOrDefault(cell, "#8995A3"),
+                    Metallic = 0.22,
+                    Roughness = 0.78
+                };
+            AddMesh(builder, SceneRenderer.BuildSurfaceMaterial(root, wallDoc), true);
         }
 
         foreach (var entity in _map.Entities)
@@ -230,9 +266,10 @@ public partial class GameWindow : Window
                         }
                         if (scene.Root is not null)
                         {
-                            var group = new SceneNodeGroupModel3D { Transform = EntityTransform(entity, true) };
+                            var group = new SceneNodeGroupModel3D { Transform = SceneRenderer.BuildEntityTransform(entity, true) };
                             group.AddNode(scene.Root);
                             _entityModels[entity] = group;
+                            _entityImported[entity] = true;
                             WorldGeometry.Children.Add(group);
                             continue;
                         }
@@ -241,17 +278,17 @@ public partial class GameWindow : Window
                 }
             }
 
-            var color = entity.Kind.ToLowerInvariant() switch
-            {
-                "enemy" => "#EB343A",
-                "npc" => "#55D8FF",
-                "switch" => "#25D6B1",
-                "item" => "#FFC34D",
-                _ => "#B7C5D9"
-            };
+            var color = !string.IsNullOrWhiteSpace(entity.TargetMap)
+                ? "#A855F7"
+                : SceneRenderer.GetEntityFallbackColor(entity.Kind);
             var box = new MeshBuilder();
             box.AddBox(new Vector3(0, 0.62f, 0), 0.72f, 1.24f, 0.72f);
-            _entityModels[entity] = AddMesh(box, Material(color, 0.9f, 0.3f), true, EntityTransform(entity, false));
+            _entityModels[entity] = AddMesh(
+                box,
+                SceneRenderer.CreateMaterial(color, 0.9f, 0.3f, emissive: !string.IsNullOrWhiteSpace(entity.TargetMap)),
+                true,
+                SceneRenderer.BuildEntityTransform(entity, false));
+            _entityImported[entity] = false;
         }
 
         foreach (var light in _map.Lighting.PointLights.Take(SceneMetrics.MaxPointLights))
@@ -260,13 +297,13 @@ public partial class GameWindow : Window
             WorldGeometry.Children.Add(new PointLight3D
             {
                 Position = new Point3D(pos.X, pos.Y, pos.Z),
-                Color = ScaleColor(ParseColor(light.Color), light.Intensity),
+                Color = SceneRenderer.ScaleColor(SceneRenderer.ParseColor(light.Color), light.Intensity),
                 Range = (float)Math.Clamp(light.Range, 0.25, 100),
                 Attenuation = new Vector3D(0.35, 0.04, 0.025)
             });
             var bulb = new MeshBuilder();
             bulb.AddSphere(pos, 0.14f, 10, 8);
-            AddMesh(bulb, Material(light.Color, 1f, 0.15f, emissive: true), false);
+            AddMesh(bulb, SceneRenderer.CreateMaterial(light.Color, 1f, 0.15f, emissive: true), false);
         }
 
         var lightMul = Math.Clamp(_map.Atmosphere.LightMul, 0, 3);
@@ -277,7 +314,7 @@ public partial class GameWindow : Window
         var yaw = _map.Lighting.Yaw;
         var elev = Math.Clamp(_map.Lighting.Elevation, 0.08, 1.5);
         SunLight.Direction = new Vector3D(-Math.Cos(yaw) * Math.Cos(elev), -Math.Sin(elev), -Math.Sin(yaw) * Math.Cos(elev));
-        SunLight.Color = ScaleColor(ParseColor(_map.Lighting.Color), _map.Lighting.Intensity * lightMul);
+        SunLight.Color = SceneRenderer.ScaleColor(SceneRenderer.ParseColor(_map.Lighting.Color), _map.Lighting.Intensity * lightMul);
         GameViewport.IsShadowMappingEnabled = _map.Lighting.Shadows && _map.Lighting.Mode != "baked";
         ShadowMap.Intensity = Math.Clamp(_map.Lighting.Intensity, 0.05, 1.5);
         SunLight.Visibility = _map.Lighting.Intensity <= 0 ? Visibility.Hidden : Visibility.Visible;
@@ -297,78 +334,6 @@ public partial class GameWindow : Window
         return model;
     }
 
-    private static Transform3DGroup EntityTransform(EntityDocument entity, bool imported)
-    {
-        var scale = imported ? entity.ModelScale : entity.ModelScale / SceneMetrics.DefaultEntityScale;
-        return new Transform3DGroup
-        {
-            Children = new Transform3DCollection
-            {
-                new ScaleTransform3D(scale, scale, scale),
-                new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), entity.RotationY)),
-                new TranslateTransform3D(SceneMetrics.GridToWorld(entity.X), entity.ModelY, SceneMetrics.GridToWorld(entity.Y))
-            }
-        };
-    }
-
-    private static PBRMaterial BuildSurfaceMaterial(string projectRoot, SurfaceMaterialDocument doc)
-    {
-        var c = ParseColor(doc.Color);
-        var hasAlbedo = false;
-        var mat = new PBRMaterial
-        {
-            MetallicFactor = (float)Math.Clamp(doc.Metallic, 0, 1),
-            RoughnessFactor = (float)Math.Clamp(doc.Roughness, 0, 1),
-            RenderShadowMap = true
-        };
-        var albedo = TryLoadTexture(projectRoot, doc.AlbedoMap);
-        if (albedo is not null) { mat.AlbedoMap = albedo; hasAlbedo = true; }
-        var normal = TryLoadTexture(projectRoot, doc.NormalMap);
-        if (normal is not null) mat.NormalMap = normal;
-        var rough = TryLoadTexture(projectRoot, doc.RoughnessMap);
-        if (rough is not null) mat.RoughnessMetallicMap = rough;
-        mat.AlbedoColor = hasAlbedo
-            ? new Color4(1f, 1f, 1f, 1f)
-            : new Color4(c.R / 255f, c.G / 255f, c.B / 255f, 1f);
-        return mat;
-    }
-
-    private static TextureModel? TryLoadTexture(string projectRoot, string? relPath)
-    {
-        if (string.IsNullOrWhiteSpace(relPath)) return null;
-        var full = Path.GetFullPath(Path.Combine(projectRoot, relPath.Replace('/', Path.DirectorySeparatorChar)));
-        if (!File.Exists(full)) return null;
-        try { return TextureModel.Create(new MemoryStream(File.ReadAllBytes(full))); }
-        catch { return null; }
-    }
-
-    private static PBRMaterial Material(string hex, float diffuse = 0.85f, float metallic = 0.05f, bool emissive = false)
-    {
-        var c = ParseColor(hex);
-        var rgb = new Color4(c.R / 255f, c.G / 255f, c.B / 255f, 1);
-        return new PBRMaterial
-        {
-            AlbedoColor = new Color4(rgb.Red * diffuse, rgb.Green * diffuse, rgb.Blue * diffuse, 1),
-            MetallicFactor = metallic,
-            RoughnessFactor = metallic > 0.4f ? 0.32f : 0.78f,
-            EmissiveColor = emissive ? new Color4(rgb.Red, rgb.Green, rgb.Blue, 1) : new Color4(0, 0, 0, 1),
-            RenderShadowMap = true
-        };
-    }
-
-    private static MediaColor ScaleColor(MediaColor color, double intensity)
-    {
-        var amount = Math.Clamp(intensity, 0, 3);
-        return MediaColor.FromRgb((byte)Math.Min(255, color.R * amount), (byte)Math.Min(255, color.G * amount), (byte)Math.Min(255, color.B * amount));
-    }
-
-    private static MediaColor ParseColor(string value)
-    {
-        return HexColorHelper.TryParseRgbHex(value, out var r, out var g, out var b)
-            ? MediaColor.FromRgb(r, g, b)
-            : MediaColor.FromRgb(255, 220, 175);
-    }
-
     private void Tick()
     {
         if (_paused || _session is null) return;
@@ -376,27 +341,41 @@ public partial class GameWindow : Window
         var dt = Math.Clamp((now - _lastTimestamp) / (double)Stopwatch.Frequency, 0, 0.05);
         _lastTimestamp = now;
 
-        var sprint = _keys.Contains(Key.LeftShift) || _keys.Contains(Key.RightShift);
-        var speed = sprint ? 6.2 : 3.8;
-        if (_keys.Contains(Key.Left)) _session.PlayerYaw -= 1.8 * dt;
-        if (_keys.Contains(Key.Right)) _session.PlayerYaw += 1.8 * dt;
-        if (_keys.Contains(Key.Up)) _session.PlayerPitch = Math.Clamp(_session.PlayerPitch + 1.4 * dt, -1.1, 1.1);
-        if (_keys.Contains(Key.Down)) _session.PlayerPitch = Math.Clamp(_session.PlayerPitch - 1.4 * dt, -1.1, 1.1);
-
-        var forward = (_keys.Contains(Key.W) ? 1 : 0) - (_keys.Contains(Key.S) ? 1 : 0);
-        var strafe = (_keys.Contains(Key.D) ? 1 : 0) - (_keys.Contains(Key.A) ? 1 : 0);
-        var len = Math.Sqrt(forward * forward + strafe * strafe);
-        if (len > 0)
+        if (!_session.IsPlayerCaught)
         {
-            var vx = (Math.Cos(_session.PlayerYaw) * forward - Math.Sin(_session.PlayerYaw) * strafe) / len * speed * dt;
-            var vz = (Math.Sin(_session.PlayerYaw) * forward + Math.Cos(_session.PlayerYaw) * strafe) / len * speed * dt;
-            var nx = _session.PlayerX + vx;
-            var nz = _session.PlayerZ + vz;
-            if (_session.CanWalkTo(nx, _session.PlayerZ)) _session.PlayerX = nx;
-            if (_session.CanWalkTo(_session.PlayerX, nz)) _session.PlayerZ = nz;
+            var sprint = _keys.Contains(Key.LeftShift) || _keys.Contains(Key.RightShift);
+            var speed = sprint ? 6.2 : 3.8;
+            if (_keys.Contains(Key.Left)) _session.PlayerYaw -= 1.8 * dt;
+            if (_keys.Contains(Key.Right)) _session.PlayerYaw += 1.8 * dt;
+            if (_keys.Contains(Key.Up)) _session.PlayerPitch = Math.Clamp(_session.PlayerPitch + 1.4 * dt, -1.1, 1.1);
+            if (_keys.Contains(Key.Down)) _session.PlayerPitch = Math.Clamp(_session.PlayerPitch - 1.4 * dt, -1.1, 1.1);
+
+            var forward = (_keys.Contains(Key.W) ? 1 : 0) - (_keys.Contains(Key.S) ? 1 : 0);
+            var strafe = (_keys.Contains(Key.D) ? 1 : 0) - (_keys.Contains(Key.A) ? 1 : 0);
+            var len = Math.Sqrt(forward * forward + strafe * strafe);
+            if (len > 0)
+            {
+                var vx = (Math.Cos(_session.PlayerYaw) * forward - Math.Sin(_session.PlayerYaw) * strafe) / len * speed * dt;
+                var vz = (Math.Sin(_session.PlayerYaw) * forward + Math.Cos(_session.PlayerYaw) * strafe) / len * speed * dt;
+                var nx = _session.PlayerX + vx;
+                var nz = _session.PlayerZ + vz;
+                if (_session.CanWalkTo(nx, _session.PlayerZ)) _session.PlayerX = nx;
+                if (_session.CanWalkTo(_session.PlayerX, nz)) _session.PlayerZ = nz;
+            }
         }
 
         _session.Update(dt);
+
+        // Update patrolling enemy transforms visually
+        foreach (var (enemy, state) in _session.Enemies)
+        {
+            if (state.PatrolDistance > 0.05 && _entityModels.TryGetValue(enemy, out var model))
+            {
+                var imported = _entityImported.GetValueOrDefault(enemy, false);
+                model.Transform = SceneRenderer.BuildEntityTransform(enemy, imported, state.X, state.Z);
+            }
+        }
+
         UpdateHud();
         UpdateCamera();
     }
@@ -419,17 +398,21 @@ public partial class GameWindow : Window
         StatsHudText.Text = $"Ítems: {_session.CollectedCount}/{_session.TotalItems} · Interruptores: {_session.ActivatedCount}/{_session.TotalSwitches}";
 
         var prompt = _session.GetInteractionPrompt();
-        if (string.IsNullOrWhiteSpace(prompt)) PromptHud.Visibility = Visibility.Collapsed;
+        if (string.IsNullOrWhiteSpace(prompt) || _session.IsPlayerCaught) PromptHud.Visibility = Visibility.Collapsed;
         else
         {
             PromptText.Text = prompt;
             PromptHud.Visibility = Visibility.Visible;
         }
 
-        if (_session.HasActiveDialog)
+        if (_session.HasActiveDialog || _session.IsPlayerCaught)
         {
-            DialogSpeakerText.Text = _session.ActiveDialogSpeaker.ToUpperInvariant();
-            DialogBodyText.Text = _session.ActiveDialogText;
+            DialogSpeakerText.Text = _session.IsPlayerCaught
+                ? "¡DETECTADO!"
+                : _session.ActiveDialogSpeaker.ToUpperInvariant();
+            DialogBodyText.Text = _session.IsPlayerCaught
+                ? $"Te alcanzó {_session.CaughtByLabel}. Presioná R para reiniciar o Esc para pausar."
+                : _session.ActiveDialogText;
             DialogHud.Visibility = Visibility.Visible;
         }
         else DialogHud.Visibility = Visibility.Collapsed;
@@ -443,11 +426,23 @@ public partial class GameWindow : Window
             e.Handled = true;
             return;
         }
+        if (e.Key == Key.R && _session?.IsPlayerCaught == true && !e.IsRepeat)
+        {
+            StartLevel();
+            e.Handled = true;
+            return;
+        }
         if (_paused) return;
 
-        if (e.Key == Key.E && !e.IsRepeat && _session is not null)
+        if (e.Key == Key.E && !e.IsRepeat && _session is not null && !_session.IsPlayerCaught)
         {
             var result = _session.TryInteract();
+            if (!string.IsNullOrWhiteSpace(result.NextMap))
+            {
+                LoadMapFromName(result.NextMap);
+                e.Handled = true;
+                return;
+            }
             if (result.CollectedItem is not null && _entityModels.TryGetValue(result.CollectedItem, out var col))
                 col.Visibility = Visibility.Collapsed;
             if (result.ToggledSwitch is not null &&
@@ -455,7 +450,7 @@ public partial class GameWindow : Window
                 sw is MeshGeometryModel3D mesh)
             {
                 var active = _session.IsSwitchActivated(result.ToggledSwitch);
-                mesh.Material = Material(active ? "#38bdf8" : "#25D6B1", 1f, 0.35f, emissive: active);
+                mesh.Material = SceneRenderer.CreateMaterial(active ? "#38bdf8" : "#25D6B1", 1f, 0.35f, emissive: active);
             }
             UpdateHud();
             GameViewport.InvalidateRender();

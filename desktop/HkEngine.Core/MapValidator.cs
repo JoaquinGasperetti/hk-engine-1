@@ -30,6 +30,13 @@ public static class MapValidator
 
             if (entity.ModelScale <= 0)
                 issues.Add(new(LogLevel.Warn, $"Entidad '{entity.Label}': escala inválida ({entity.ModelScale:0.##})."));
+
+            if (!string.IsNullOrWhiteSpace(entity.TargetMap) && !string.IsNullOrWhiteSpace(projectRoot))
+            {
+                var targetMapPath = Path.Combine(projectRoot, "maps", entity.TargetMap.Trim() + ".json");
+                if (!File.Exists(targetMapPath))
+                    issues.Add(new(LogLevel.Error, $"Entidad '{entity.Label}': el mapa destino '{entity.TargetMap}' no existe."));
+            }
         }
 
         if (map.Lighting.PointLights.Count > SceneMetrics.MaxPointLights)
@@ -48,6 +55,12 @@ public static class MapValidator
 
         if (!string.IsNullOrWhiteSpace(projectRoot))
         {
+            if (!string.IsNullOrWhiteSpace(map.AmbientAudio))
+            {
+                var audioPath = Path.GetFullPath(Path.Combine(projectRoot, map.AmbientAudio.Replace('/', Path.DirectorySeparatorChar)));
+                if (!File.Exists(audioPath))
+                    issues.Add(new(LogLevel.Error, $"Audio ambiente: no existe '{map.AmbientAudio}'."));
+            }
             CheckTexture(issues, projectRoot, "Suelo", "Albedo", map.FloorMaterial.AlbedoMap);
             CheckTexture(issues, projectRoot, "Suelo", "Normal", map.FloorMaterial.NormalMap);
             CheckTexture(issues, projectRoot, "Suelo", "Roughness", map.FloorMaterial.RoughnessMap);

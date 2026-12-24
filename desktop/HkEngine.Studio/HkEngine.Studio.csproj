@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\HkEngine.Core\HkEngine.Core.csproj" />
+    <ProjectReference Include="..\HkEngine.Rendering\HkEngine.Rendering.csproj" />
   </ItemGroup>
 
   <ItemGroup>

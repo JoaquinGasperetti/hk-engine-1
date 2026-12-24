@@ -234,7 +234,18 @@
                             </DockPanel>
 
                             <TextBlock Text="Diálogo / Nota" Foreground="#93a0b4" FontSize="10"/>
-                            <TextBox x:Name="EntityDialog" Margin="0,3,0,4" TextChanged="EntityProperty_Changed"/>
+                            <TextBox x:Name="EntityDialog" Margin="0,3,0,6" TextChanged="EntityProperty_Changed"/>
+
+                            <UniformGrid Columns="2" Margin="0,0,0,4">
+                                <StackPanel Margin="0,0,4,0">
+                                    <TextBlock Text="Portal (TargetMap)" Foreground="#93a0b4" FontSize="10" ToolTip="Nombre del mapa destino en maps/ (sin .json)"/>
+                                    <TextBox x:Name="EntityTargetMapBox" Margin="0,2,0,0" TextChanged="EntityProperty_Changed"/>
+                                </StackPanel>
+                                <StackPanel Margin="4,0,0,0">
+                                    <TextBlock Text="Patrulla enemigo (m)" Foreground="#93a0b4" FontSize="10" ToolTip="Distancia de patrulla para entidades enemy (0 = estático)"/>
+                                    <TextBox x:Name="EntityPatrolBox" Margin="0,2,0,0" LostFocus="EntityPosition_Changed"/>
+                                </StackPanel>
+                            </UniformGrid>
 
                             <TextBlock Text="SPAWN DEL JUGADOR" FontSize="11" FontWeight="Bold" Foreground="#93a0b4" Margin="3,14,3,6"/>
                             <UniformGrid Columns="3" Margin="0,0,0,4">
@@ -292,7 +303,13 @@
                             </UniformGrid>
                             <TextBlock Text="Resolución de sombras (256–4096)" FontSize="10" Foreground="#93a0b4"/>
                             <TextBox x:Name="ShadowResolutionBox" Margin="0,3,0,6" LostFocus="LightingProperty_Changed"/>
-                            <CheckBox x:Name="DynamicShadows" Content="Sombras dinámicas del sol" Margin="0,2,0,0" Checked="LightingProperty_Changed" Unchecked="LightingProperty_Changed"/>
+                            <CheckBox x:Name="DynamicShadows" Content="Sombras dinámicas del sol" Margin="0,2,0,8" Checked="LightingProperty_Changed" Unchecked="LightingProperty_Changed"/>
+                            <TextBlock Text="Audio ambiente (.wav / .mp3)" Foreground="#93a0b4" FontSize="10"/>
+                            <DockPanel Margin="0,3,0,0">
+                                <Button DockPanel.Dock="Right" Content="×" Padding="6,2" Margin="3,0,0,0" ToolTip="Quitar audio ambiente" Click="ClearAmbientAudio_Click"/>
+                                <Button DockPanel.Dock="Right" Content="Cargar" Padding="7,2" Margin="4,0,0,0" Click="LoadAmbientAudio_Click"/>
+                                <TextBlock x:Name="AmbientAudioText" Text="Audio: ninguno" VerticalAlignment="Center" Foreground="#9aa5b5" FontSize="10" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
 
                             <TextBlock Text="LUCES PUNTUALES" FontSize="11" FontWeight="Bold" Foreground="#93a0b4" Margin="3,14,3,6"/>
                             <ListBox x:Name="LightList" Height="88" SelectionChanged="LightList_SelectionChanged"/>

@@ -1,7 +1,9 @@
 <Solution>
   <Folder Name="/desktop/">
     <Project Path="desktop/HkEngine.Core/HkEngine.Core.csproj" />
+    <Project Path="desktop/HkEngine.Rendering/HkEngine.Rendering.csproj" />
     <Project Path="desktop/HkEngine.Runtime/HkEngine.Runtime.csproj" />
     <Project Path="desktop/HkEngine.Studio/HkEngine.Studio.csproj" />
+    <Project Path="desktop/HkEngine.Core.Tests/HkEngine.Core.Tests.csproj" />
   </Folder>
 </Solution>

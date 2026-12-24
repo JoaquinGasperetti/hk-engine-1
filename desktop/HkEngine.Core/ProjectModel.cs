@@ -24,6 +24,7 @@ public sealed class MapDocument
     public LightingDocument Lighting { get; set; } = new();
     public SurfaceMaterialDocument FloorMaterial { get; set; } = new() { Color = "#667386", Metallic = 0.18, Roughness = 0.78 };
     public Dictionary<string, SurfaceMaterialDocument> WallMaterials { get; set; } = new();
+    public string? AmbientAudio { get; set; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 
@@ -88,6 +89,8 @@ public sealed class EntityDocument
     public double ModelY { get; set; }
     public double ModelScale { get; set; } = 0.55;
     public double RotationY { get; set; }
+    public string? TargetMap { get; set; }
+    public double PatrolDistance { get; set; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 
     public EntityDocument Clone() => new()
@@ -101,6 +104,8 @@ public sealed class EntityDocument
         ModelY = ModelY,
         ModelScale = ModelScale,
         RotationY = RotationY,
+        TargetMap = TargetMap,
+        PatrolDistance = PatrolDistance,
         Extra = Extra is null ? null : new Dictionary<string, JsonElement>(Extra)
     };
 

@@ -16,6 +16,7 @@ using HelixToolkit.SharpDX;
 using HelixToolkit.SharpDX.Assimp;
 using HelixToolkit.Wpf.SharpDX;
 using HkEngine.Core;
+using HkEngine.Rendering;
 using Microsoft.Win32;
 using SharpDX;
 using MediaColor = System.Windows.Media.Color;
@@ -42,6 +43,7 @@ public partial class MainWindow : Window
     private readonly HashSet<Key> _editorKeys = [];
     private readonly DispatcherTimer _gameTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     private readonly DefaultEffectsManager _effectsManager = new();
+    private readonly AmbientAudioPlayer _audio = new();
     private readonly Stopwatch _gameClock = new();
     private readonly Stopwatch _editorClock = new();
     private readonly EngineLog _log = new();
@@ -114,6 +116,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             CompositionTarget.Rendering -= OnCompositionRendering;
+            _audio.Dispose();
             DisposeSceneResources();
             _effectsManager.Dispose();
         };
@@ -464,7 +467,7 @@ public partial class MainWindow : Window
         if (runtimeExe is null || !File.Exists(runtimeExe)) return true;
         var exeTime = File.GetLastWriteTimeUtc(runtimeExe);
         var desktopDir = Path.GetDirectoryName(Path.GetDirectoryName(runtimeCsproj))!;
-        foreach (var sub in new[] { "HkEngine.Core", "HkEngine.Runtime" })
+        foreach (var sub in new[] { "HkEngine.Core", "HkEngine.Rendering", "HkEngine.Runtime" })
         {
             var dir = Path.Combine(desktopDir, sub);
             if (!Directory.Exists(dir)) continue;
@@ -757,6 +760,8 @@ public partial class MainWindow : Window
             _gameTimer.Start();
             Focus();
             UpdateGizmo();
+            var projectRoot = _projectFile is null ? null : Path.GetDirectoryName(_projectFile);
+            _audio.PlayLoop(projectRoot, _map.AmbientAudio);
             UpdatePlayHud();
             SetStatus("Modo prueba · WASD mover · Shift correr · E interactuar · Flechas o clic der. mirar · ESC volver");
             LogInfo("Modo prueba iniciado.");
@@ -765,6 +770,7 @@ public partial class MainWindow : Window
         else
         {
             _gameTimer.Stop();
+            _audio.Stop();
             _pressedKeys.Clear();
             _playSession = null;
             SceneViewport.IsRotationEnabled = true;
@@ -857,6 +863,11 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(result.LogMessage))
             LogInfo($"[PLAY] {result.LogMessage}");
 
+        if (!string.IsNullOrWhiteSpace(result.NextMap))
+        {
+            _playSession.ShowDialog("PORTAL", $"Destino configurado: '{result.NextMap}'. En el juego exportado carga maps/{result.NextMap}.json.", 4.0);
+        }
+
         if (result.CollectedItem is not null && _entityModels.TryGetValue(result.CollectedItem, out var collectedModel))
             collectedModel.Visibility = Visibility.Collapsed;
 
@@ -906,25 +917,33 @@ public partial class MainWindow : Window
         var timestamp = _gameClock.ElapsedTicks;
         var dt = Math.Clamp((timestamp - _lastGameTimestamp) / (double)Stopwatch.Frequency, 0, 0.05);
         _lastGameTimestamp = timestamp;
-        var sprint = _pressedKeys.Contains(Key.LeftShift) || _pressedKeys.Contains(Key.RightShift);
-        var speed = sprint ? 6.2 : 3.8;
-        if (_pressedKeys.Contains(Key.Left)) _playSession.PlayerYaw -= 1.8 * dt;
-        if (_pressedKeys.Contains(Key.Right)) _playSession.PlayerYaw += 1.8 * dt;
-        if (_pressedKeys.Contains(Key.Up)) _playSession.PlayerPitch = Math.Clamp(_playSession.PlayerPitch + 1.4 * dt, -1.1, 1.1);
-        if (_pressedKeys.Contains(Key.Down)) _playSession.PlayerPitch = Math.Clamp(_playSession.PlayerPitch - 1.4 * dt, -1.1, 1.1);
-        var forward = (_pressedKeys.Contains(Key.W) ? 1 : 0) - (_pressedKeys.Contains(Key.S) ? 1 : 0);
-        var strafe = (_pressedKeys.Contains(Key.D) ? 1 : 0) - (_pressedKeys.Contains(Key.A) ? 1 : 0);
-        var length = Math.Sqrt(forward * forward + strafe * strafe);
-        if (length > 0)
+        if (!_playSession.IsPlayerCaught)
         {
-            var vx = (Math.Cos(_playSession.PlayerYaw) * forward - Math.Sin(_playSession.PlayerYaw) * strafe) / length * speed * dt;
-            var vz = (Math.Sin(_playSession.PlayerYaw) * forward + Math.Cos(_playSession.PlayerYaw) * strafe) / length * speed * dt;
-            var nextX = _playSession.PlayerX + vx;
-            var nextZ = _playSession.PlayerZ + vz;
-            if (_playSession.CanWalkTo(nextX, _playSession.PlayerZ)) _playSession.PlayerX = nextX;
-            if (_playSession.CanWalkTo(_playSession.PlayerX, nextZ)) _playSession.PlayerZ = nextZ;
+            var sprint = _pressedKeys.Contains(Key.LeftShift) || _pressedKeys.Contains(Key.RightShift);
+            var speed = sprint ? 6.2 : 3.8;
+            if (_pressedKeys.Contains(Key.Left)) _playSession.PlayerYaw -= 1.8 * dt;
+            if (_pressedKeys.Contains(Key.Right)) _playSession.PlayerYaw += 1.8 * dt;
+            if (_pressedKeys.Contains(Key.Up)) _playSession.PlayerPitch = Math.Clamp(_playSession.PlayerPitch + 1.4 * dt, -1.1, 1.1);
+            if (_pressedKeys.Contains(Key.Down)) _playSession.PlayerPitch = Math.Clamp(_playSession.PlayerPitch - 1.4 * dt, -1.1, 1.1);
+            var forward = (_pressedKeys.Contains(Key.W) ? 1 : 0) - (_pressedKeys.Contains(Key.S) ? 1 : 0);
+            var strafe = (_pressedKeys.Contains(Key.D) ? 1 : 0) - (_pressedKeys.Contains(Key.A) ? 1 : 0);
+            var length = Math.Sqrt(forward * forward + strafe * strafe);
+            if (length > 0)
+            {
+                var vx = (Math.Cos(_playSession.PlayerYaw) * forward - Math.Sin(_playSession.PlayerYaw) * strafe) / length * speed * dt;
+                var vz = (Math.Sin(_playSession.PlayerYaw) * forward + Math.Cos(_playSession.PlayerYaw) * strafe) / length * speed * dt;
+                var nextX = _playSession.PlayerX + vx;
+                var nextZ = _playSession.PlayerZ + vz;
+                if (_playSession.CanWalkTo(nextX, _playSession.PlayerZ)) _playSession.PlayerX = nextX;
+                if (_playSession.CanWalkTo(_playSession.PlayerX, nextZ)) _playSession.PlayerZ = nextZ;
+            }
         }
         _playSession.Update(dt);
+        foreach (var (enemy, state) in _playSession.Enemies)
+        {
+            if (state.PatrolDistance > 0.05 && _entityModels.TryGetValue(enemy, out var model))
+                model.Transform = SceneRenderer.BuildEntityTransform(enemy, model is SceneNodeGroupModel3D, state.X, state.Z);
+        }
         UpdatePlayHud();
         UpdateGameCamera();
     }
@@ -1017,19 +1036,8 @@ public partial class MainWindow : Window
         WorldGeometry.Children.Add(model);
     }
 
-    private static Transform3DGroup EntityTransform(EntityDocument entity, bool importedModel)
-    {
-        var scale = importedModel ? entity.ModelScale : entity.ModelScale / SceneMetrics.DefaultEntityScale;
-        return new Transform3DGroup
-        {
-            Children = new Transform3DCollection
-            {
-                new ScaleTransform3D(scale, scale, scale),
-                new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), entity.RotationY)),
-                new TranslateTransform3D(SceneMetrics.GridToWorld(entity.X), entity.ModelY, SceneMetrics.GridToWorld(entity.Y))
-            }
-        };
-    }
+    private static Transform3DGroup EntityTransform(EntityDocument entity, bool importedModel) =>
+        SceneRenderer.BuildEntityTransform(entity, importedModel);
 
     private void SelectToolMove_Click(object sender, RoutedEventArgs e) => TransformTool.SelectedIndex = 0;
     private void SelectToolRotate_Click(object sender, RoutedEventArgs e) => TransformTool.SelectedIndex = 1;
@@ -1483,73 +1491,58 @@ public partial class MainWindow : Window
         }
     }
 
-    private PBRMaterial BuildSurfaceMaterial(SurfaceMaterialDocument doc)
-    {
-        var c = ParseColor(doc.Color);
-        var hasAlbedo = false;
-        var mat = new PBRMaterial
-        {
-            MetallicFactor = (float)Math.Clamp(doc.Metallic, 0, 1),
-            RoughnessFactor = (float)Math.Clamp(doc.Roughness, 0, 1),
-            RenderShadowMap = true
-        };
-        if (_projectFile is not null)
-        {
-            var root = Path.GetDirectoryName(_projectFile)!;
-            var albedo = TryLoadTexture(root, doc.AlbedoMap);
-            if (albedo is not null) { mat.AlbedoMap = albedo; hasAlbedo = true; }
-            var normal = TryLoadTexture(root, doc.NormalMap);
-            if (normal is not null) mat.NormalMap = normal;
-            var rough = TryLoadTexture(root, doc.RoughnessMap);
-            if (rough is not null) mat.RoughnessMetallicMap = rough;
-        }
-        mat.AlbedoColor = hasAlbedo
-            ? new Color4(1f, 1f, 1f, 1f)
-            : new Color4(c.R / 255f, c.G / 255f, c.B / 255f, 1f);
-        return mat;
-    }
+    private PBRMaterial BuildSurfaceMaterial(SurfaceMaterialDocument doc) =>
+        SceneRenderer.BuildSurfaceMaterial(
+            _projectFile is null ? null : Path.GetDirectoryName(_projectFile),
+            doc,
+            LogWarn);
 
-    private TextureModel? TryLoadTexture(string projectRoot, string? relPath)
+    private static PBRMaterial Material(string hex, float diffuse = 0.85f, float metallic = 0.05f, bool emissive = false) =>
+        SceneRenderer.CreateMaterial(hex, diffuse, metallic, emissive);
+
+    private static MediaColor ScaleColor(MediaColor color, double intensity) =>
+        SceneRenderer.ScaleColor(color, intensity);
+
+    private static MediaColor ParseColor(string value) =>
+        SceneRenderer.ParseColor(value);
+
+    private void LoadAmbientAudio_Click(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(relPath)) return null;
-        var full = Path.GetFullPath(Path.Combine(projectRoot, relPath.Replace('/', Path.DirectorySeparatorChar)));
-        if (!File.Exists(full)) return null;
+        if (_map is null || _projectFile is null) return;
+        var dialog = new OpenFileDialog
+        {
+            Filter = "Audio (*.wav;*.mp3;*.wma)|*.wav;*.mp3;*.wma|Todos los archivos|*.*",
+            Title = "Seleccionar audio ambiente del mapa"
+        };
+        if (dialog.ShowDialog(this) != true) return;
         try
         {
-            var bytes = File.ReadAllBytes(full);
-            return TextureModel.Create(new MemoryStream(bytes));
+            var root = Path.GetDirectoryName(_projectFile)!;
+            var audioDir = Path.Combine(root, "assets", "audio");
+            Directory.CreateDirectory(audioDir);
+            var fileName = Path.GetFileName(dialog.FileName);
+            var dest = Path.Combine(audioDir, fileName);
+            if (!string.Equals(Path.GetFullPath(dialog.FileName), Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase))
+                File.Copy(dialog.FileName, dest, true);
+            RecordUndoSnapshot();
+            _map.AmbientAudio = $"assets/audio/{fileName}";
+            AmbientAudioText.Text = _map.AmbientAudio;
+            MarkDirty();
+            LogInfo($"Audio ambiente asignado: {_map.AmbientAudio}");
         }
         catch (Exception ex)
         {
-            LogWarn($"No se pudo leer la textura '{relPath}': {ex.Message}");
-            return null;
+            LogError($"No se pudo cargar audio ambiente: {ex.Message}");
         }
     }
 
-    private static PBRMaterial Material(string hex, float diffuse = 0.85f, float metallic = 0.05f, bool emissive = false)
+    private void ClearAmbientAudio_Click(object sender, RoutedEventArgs e)
     {
-        var c = ParseColor(hex);
-        var rgb = new Color4(c.R / 255f, c.G / 255f, c.B / 255f, 1);
-        return new PBRMaterial
-        {
-            AlbedoColor = new Color4(rgb.Red * diffuse, rgb.Green * diffuse, rgb.Blue * diffuse, 1),
-            MetallicFactor = metallic,
-            RoughnessFactor = metallic > 0.4f ? 0.32f : 0.78f,
-            EmissiveColor = emissive ? new Color4(rgb.Red, rgb.Green, rgb.Blue, 1) : new Color4(0, 0, 0, 1),
-            RenderShadowMap = true
-        };
-    }
-
-    private static MediaColor ScaleColor(MediaColor color, double intensity)
-    {
-        var amount = Math.Clamp(intensity, 0, 3);
-        return MediaColor.FromRgb((byte)Math.Min(255, color.R * amount), (byte)Math.Min(255, color.G * amount), (byte)Math.Min(255, color.B * amount));
-    }
-
-    private static MediaColor ParseColor(string value)
-    {
-        try { return (MediaColor)ColorConverter.ConvertFromString(value)!; }
-        catch { return MediaColor.FromRgb(255, 220, 175); }
+        if (_map is null) return;
+        RecordUndoSnapshot();
+        _map.AmbientAudio = null;
+        AmbientAudioText.Text = "Audio: ninguno";
+        MarkDirty();
     }
 
     private void SaveMap_Click(object sender, RoutedEventArgs e)
@@ -1673,6 +1666,7 @@ public partial class MainWindow : Window
         LightMultiplier.Text = _map.Atmosphere.LightMul.ToString("0.##", CultureInfo.InvariantCulture);
         ShadowResolutionBox.Text = _map.Lighting.ShadowResolution.ToString(CultureInfo.InvariantCulture);
         DynamicShadows.IsChecked = _map.Lighting.Shadows;
+        AmbientAudioText.Text = string.IsNullOrWhiteSpace(_map.AmbientAudio) ? "Audio: ninguno" : _map.AmbientAudio;
         _updatingInspector = false;
     }
 
@@ -1955,6 +1949,8 @@ public partial class MainWindow : Window
         EntityRotationY.Text = entity?.RotationY.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
         EntityScale.Text = entity?.ModelScale.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
         EntityDialog.Text = entity?.Dialog ?? "";
+        EntityTargetMapBox.Text = entity?.TargetMap ?? "";
+        EntityPatrolBox.Text = entity?.PatrolDistance.ToString("0.##", CultureInfo.InvariantCulture) ?? "0";
         EntityModelText.Text = string.IsNullOrWhiteSpace(entity?.Model) ? "Sin modelo (bloque)" : entity.Model;
         EntityKind.SelectedItem = EntityKind.Items.OfType<ComboBoxItem>().FirstOrDefault(item => string.Equals(item.Content?.ToString(), entity?.Kind, StringComparison.OrdinalIgnoreCase));
         _updatingInspector = false;
@@ -1977,6 +1973,12 @@ public partial class MainWindow : Window
             MarkDirty();
             return;
         }
+        if (sender == EntityTargetMapBox)
+        {
+            entity.TargetMap = string.IsNullOrWhiteSpace(EntityTargetMapBox.Text) ? null : EntityTargetMapBox.Text.Trim();
+            MarkDirty();
+            return;
+        }
         RecordUndoSnapshot();
         if (sender == EntityKind && EntityKind.SelectedItem is ComboBoxItem item) entity.Kind = item.Content?.ToString() ?? "prop";
         EntityList.Items.Refresh();
@@ -1993,6 +1995,7 @@ public partial class MainWindow : Window
         if (double.TryParse(EntityZ.Text, CultureInfo.InvariantCulture, out var z)) entity.Y = z;
         if (double.TryParse(EntityRotationY.Text, CultureInfo.InvariantCulture, out var rotY)) entity.RotationY = rotY;
         if (double.TryParse(EntityScale.Text, CultureInfo.InvariantCulture, out var scale)) entity.ModelScale = Math.Clamp(scale, 0.0001, 1000);
+        if (double.TryParse(EntityPatrolBox.Text, CultureInfo.InvariantCulture, out var patrol)) entity.PatrolDistance = Math.Clamp(patrol, 0, 100);
         if (_entityModels.TryGetValue(entity, out var model))
             model.Transform = EntityTransform(entity, model is SceneNodeGroupModel3D);
         UpdateGizmo();
@@ -2050,33 +2053,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private static bool TryComputeAutoScale(HelixToolkitScene scene, double targetHeightMeters, out double scale, out double rawHeight)
-    {
-        scale = 1.0;
-        rawHeight = 0;
-        if (scene.Root is null) return false;
-        var minY = float.MaxValue;
-        var maxY = float.MinValue;
-        var stack = new Stack<HelixToolkit.SharpDX.Model.Scene.SceneNode>();
-        stack.Push(scene.Root);
-        while (stack.Count > 0)
-        {
-            var node = stack.Pop();
-            if (node.HasBound)
-            {
-                var b = node.BoundsWithTransform;
-                if (b.Minimum.Y < minY) minY = b.Minimum.Y;
-                if (b.Maximum.Y > maxY) maxY = b.Maximum.Y;
-            }
-            if (node.Items is not null)
-                foreach (var child in node.Items) stack.Push(child);
-        }
-        if (maxY <= minY || float.IsInfinity(minY) || float.IsInfinity(maxY)) return false;
-        rawHeight = maxY - minY;
-        if (rawHeight < 0.0001) return false;
-        scale = Math.Clamp(targetHeightMeters / rawHeight, 0.0001, 1000);
-        return true;
-    }
+    private static bool TryComputeAutoScale(HelixToolkitScene scene, double targetHeightMeters, out double scale, out double rawHeight) =>
+        SceneRenderer.TryComputeAutoScale(scene, targetHeightMeters, out scale, out rawHeight);
 
     private void FocusSelectedOrScene()
     {

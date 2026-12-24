@@ -1,16 +1,48 @@
 namespace HkEngine.Core;
 
-public sealed record InteractionResult(bool Handled, string LogMessage, EntityDocument? CollectedItem = null, EntityDocument? ToggledSwitch = null);
+public sealed record InteractionResult(
+    bool Handled,
+    string LogMessage,
+    EntityDocument? CollectedItem = null,
+    EntityDocument? ToggledSwitch = null,
+    string? NextMap = null);
+
+public sealed class EnemyRuntimeState
+{
+    public double OriginX { get; }
+    public double OriginZ { get; }
+    public double X { get; set; }
+    public double Z { get; set; }
+    public double Direction { get; set; } = 1.0;
+    public double DirX { get; }
+    public double DirZ { get; }
+    public double PatrolDistance { get; }
+
+    public EnemyRuntimeState(EntityDocument entity)
+    {
+        OriginX = entity.X;
+        OriginZ = entity.Y;
+        X = entity.X;
+        Z = entity.Y;
+        PatrolDistance = Math.Max(0, entity.PatrolDistance);
+        var rad = entity.RotationY * Math.PI / 180.0;
+        DirX = Math.Cos(rad);
+        DirZ = Math.Sin(rad);
+    }
+}
 
 public sealed class PlaySession
 {
     private readonly MapDocument _map;
     private readonly HashSet<EntityDocument> _collectedItems = [];
     private readonly HashSet<EntityDocument> _activatedSwitches = [];
+    private readonly Dictionary<EntityDocument, EnemyRuntimeState> _enemies = new();
     private double _dialogTimer;
 
     public const double InteractRange = 1.65;
     public const double SolidEntityRadius = 0.36;
+    public const double EnemyCatchRange = 0.78;
+    public const double EnemyPatrolSpeed = 1.5;
 
     public double PlayerX { get; set; }
     public double PlayerZ { get; set; }
@@ -22,10 +54,15 @@ public sealed class PlaySession
     public int TotalSwitches { get; }
     public int ActivatedCount => _activatedSwitches.Count;
 
+    public bool IsPlayerCaught { get; private set; }
+    public string CaughtByLabel { get; private set; } = "";
+
     public EntityDocument? NearbyEntity { get; private set; }
     public string ActiveDialogSpeaker { get; private set; } = "";
     public string ActiveDialogText { get; private set; } = "";
     public bool HasActiveDialog => _dialogTimer > 0 && !string.IsNullOrWhiteSpace(ActiveDialogText);
+
+    public IReadOnlyDictionary<EntityDocument, EnemyRuntimeState> Enemies => _enemies;
 
     public PlaySession(MapDocument map)
     {
@@ -36,23 +73,71 @@ public sealed class PlaySession
         PlayerPitch = 0;
         TotalItems = map.Entities.Count(e => IsKind(e, "item"));
         TotalSwitches = map.Entities.Count(e => IsKind(e, "switch"));
+
+        foreach (var entity in map.Entities)
+        {
+            if (IsKind(entity, "enemy"))
+                _enemies[entity] = new EnemyRuntimeState(entity);
+        }
     }
 
     public bool IsCollected(EntityDocument entity) => _collectedItems.Contains(entity);
     public bool IsSwitchActivated(EntityDocument entity) => _activatedSwitches.Contains(entity);
+
+    public (double X, double Z) GetEntityPosition(EntityDocument entity) =>
+        _enemies.TryGetValue(entity, out var state) ? (state.X, state.Z) : (entity.X, entity.Y);
 
     public void Update(double dt)
     {
         if (_dialogTimer > 0)
         {
             _dialogTimer = Math.Max(0, _dialogTimer - dt);
-            if (_dialogTimer == 0)
+            if (_dialogTimer == 0 && !IsPlayerCaught)
             {
                 ActiveDialogSpeaker = "";
                 ActiveDialogText = "";
             }
         }
+
+        UpdateEnemies(dt);
         NearbyEntity = FindClosestInteractable();
+    }
+
+    private void UpdateEnemies(double dt)
+    {
+        if (IsPlayerCaught) return;
+
+        var catchDistSq = EnemyCatchRange * EnemyCatchRange;
+        foreach (var (entity, state) in _enemies)
+        {
+            if (state.PatrolDistance > 0.05)
+            {
+                var step = EnemyPatrolSpeed * dt * state.Direction;
+                var nextX = state.X + state.DirX * step;
+                var nextZ = state.Z + state.DirZ * step;
+                var distFromOrigin = Math.Sqrt(
+                    (nextX - state.OriginX) * (nextX - state.OriginX) +
+                    (nextZ - state.OriginZ) * (nextZ - state.OriginZ));
+
+                if (distFromOrigin > state.PatrolDistance || !GridCollision.CanWalk(_map, nextX, nextZ, 0.25))
+                    state.Direction = -state.Direction;
+                else
+                {
+                    state.X = nextX;
+                    state.Z = nextZ;
+                }
+            }
+
+            var dx = PlayerX - state.X;
+            var dz = PlayerZ - state.Z;
+            if (dx * dx + dz * dz <= catchDistSq)
+            {
+                IsPlayerCaught = true;
+                CaughtByLabel = entity.Label;
+                ShowDialog("¡DETECTADO!", $"Te alcanzó {entity.Label}. Reiniciá el nivel o volvé al editor.", 10.0);
+                return;
+            }
+        }
     }
 
     public bool CanWalkTo(double x, double z, double playerRadius = SceneMetrics.DefaultPlayerRadius)
@@ -65,10 +150,12 @@ public sealed class PlaySession
         foreach (var entity in _map.Entities)
         {
             if (_collectedItems.Contains(entity)) continue;
-            if (IsKind(entity, "item")) continue; // Items are walk-through/pickupable
+            if (IsKind(entity, "item")) continue;
+            if (IsKind(entity, "enemy")) continue; // Enemy collision triggers detection
 
-            var dx = x - entity.X;
-            var dz = z - entity.Y;
+            var pos = GetEntityPosition(entity);
+            var dx = x - pos.X;
+            var dz = z - pos.Z;
             if (dx * dx + dz * dz < minDistSq)
                 return false;
         }
@@ -78,6 +165,9 @@ public sealed class PlaySession
     public string? GetInteractionPrompt()
     {
         if (NearbyEntity is null) return null;
+        if (!string.IsNullOrWhiteSpace(NearbyEntity.TargetMap))
+            return $"[E] Ir a {NearbyEntity.TargetMap} ({NearbyEntity.Label})";
+
         return NearbyEntity.Kind.ToLowerInvariant() switch
         {
             "item" => $"[E] Recoger {NearbyEntity.Label}",
@@ -94,7 +184,7 @@ public sealed class PlaySession
         var target = FindClosestInteractable();
         if (target is null)
         {
-            if (HasActiveDialog)
+            if (HasActiveDialog && !IsPlayerCaught)
             {
                 _dialogTimer = 0;
                 ActiveDialogSpeaker = "";
@@ -102,6 +192,14 @@ public sealed class PlaySession
                 return new InteractionResult(true, "Diálogo cerrado.");
             }
             return new InteractionResult(false, "");
+        }
+
+        if (!string.IsNullOrWhiteSpace(target.TargetMap))
+        {
+            return new InteractionResult(
+                true,
+                $"Cambiando de mapa: {target.TargetMap}",
+                NextMap: target.TargetMap.Trim());
         }
 
         var kind = target.Kind.ToLowerInvariant();
@@ -154,11 +252,13 @@ public sealed class PlaySession
             var isInteractable = IsKind(entity, "item")
                 || IsKind(entity, "switch")
                 || IsKind(entity, "npc")
+                || !string.IsNullOrWhiteSpace(entity.TargetMap)
                 || !string.IsNullOrWhiteSpace(entity.Dialog);
             if (!isInteractable) continue;
 
-            var dx = entity.X - PlayerX;
-            var dz = entity.Y - PlayerZ;
+            var pos = GetEntityPosition(entity);
+            var dx = pos.X - PlayerX;
+            var dz = pos.Z - PlayerZ;
             var distSq = dx * dx + dz * dz;
             if (distSq <= bestDistSq)
             {
