@@ -117,6 +117,7 @@ public partial class MainWindow : Window
         };
 
         UpdateUndoUi();
+        UpdateToolButtonHighlight();
         LogInfo("HK Engine Studio iniciado.");
 
         var defaultProject = Path.Combine(AppContext.BaseDirectory, "templates", "fps_exploration", "project.json");
@@ -162,6 +163,7 @@ public partial class MainWindow : Window
                 EntityList.SelectedIndex = Math.Clamp(selectedIndex, 0, _map.Entities.Count - 1);
             LightList.ItemsSource = null;
             LightList.ItemsSource = _map.Lighting.PointLights;
+            SyncSpawnFields();
             SyncLightingFields();
             RenderScene();
             MarkDirty();
@@ -323,6 +325,50 @@ public partial class MainWindow : Window
         catch (Exception ex) { ShowError("No se pudo crear el mapa", ex); }
     }
 
+    private void ProjectSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (_projectFile is null || _project is null)
+        {
+            SetStatus("Abrí o creá un proyecto para editar sus propiedades.");
+            return;
+        }
+        var maps = MapList.Items.OfType<MapEntry>().Select(m => m.Name).ToList();
+        var dialog = new ProjectSettingsWindow(_project, maps) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        try
+        {
+            ProjectFiles.SaveProject(_projectFile, _project);
+            ProjectName.Text = _project.Name;
+            SetStatus($"Propiedades guardadas · {_project.Name}");
+            LogInfo($"Propiedades del proyecto actualizadas: {_project.Name}");
+        }
+        catch (Exception ex) { ShowError("No se pudieron guardar las propiedades", ex); }
+    }
+
+    private void ResetRoom12_Click(object sender, RoutedEventArgs e) => RegenerateRoom(12);
+    private void ResetRoom16_Click(object sender, RoutedEventArgs e) => RegenerateRoom(16);
+    private void ResetRoom24_Click(object sender, RoutedEventArgs e) => RegenerateRoom(24);
+
+    private void RegenerateRoom(int size)
+    {
+        if (_map is null) return;
+        if (MessageBox.Show(this, $"¿Reemplazar la grilla actual por una sala vacía de {size}×{size}?\nPodés deshacerlo con Ctrl+Z.", "Regenerar sala", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        RecordUndoSnapshot();
+        _map.Grid = Enumerable.Range(0, size)
+            .Select(row => Enumerable.Range(0, size)
+                .Select(col => row == 0 || col == 0 || row == size - 1 || col == size - 1 ? 1 : 0)
+                .ToList())
+            .ToList();
+        _map.Spawn.X = Math.Clamp(_map.Spawn.X, 1.5, size - 1.5);
+        _map.Spawn.Y = Math.Clamp(_map.Spawn.Y, 1.5, size - 1.5);
+        SyncSpawnFields();
+        RenderScene();
+        FrameScene_Click(this, new RoutedEventArgs());
+        MarkDirty();
+        LogInfo($"Sala regenerada a {size}×{size}.");
+    }
+
     private static MapDocument CreateBlankMap(string name)
     {
         var grid = Enumerable.Range(0, 12)
@@ -427,6 +473,7 @@ public partial class MainWindow : Window
             LightList.ItemsSource = null;
             LightList.ItemsSource = _map.Lighting.PointLights;
             if (_map.Entities.Count > 0) EntityList.SelectedIndex = 0;
+            SyncSpawnFields();
             SyncLightingFields();
             RenderScene();
             UpdateStatus();
@@ -794,7 +841,33 @@ public partial class MainWindow : Window
         };
     }
 
-    private void TransformTool_Changed(object sender, SelectionChangedEventArgs e) => UpdateGizmo();
+    private void SelectToolMove_Click(object sender, RoutedEventArgs e) => TransformTool.SelectedIndex = 0;
+    private void SelectToolRotate_Click(object sender, RoutedEventArgs e) => TransformTool.SelectedIndex = 1;
+    private void SelectToolScale_Click(object sender, RoutedEventArgs e) => TransformTool.SelectedIndex = 2;
+    private void SelectToolPaint_Click(object sender, RoutedEventArgs e) => TransformTool.SelectedIndex = 3;
+    private void SelectToolErase_Click(object sender, RoutedEventArgs e) => TransformTool.SelectedIndex = 4;
+
+    private void UpdateToolButtonHighlight()
+    {
+        if (ToolMoveBtn is null || TransformTool is null) return;
+        var activeBg = new SolidColorBrush(MediaColor.FromRgb(37, 99, 235));
+        var activeBorder = new SolidColorBrush(MediaColor.FromRgb(59, 130, 246));
+        var inactiveBg = new SolidColorBrush(MediaColor.FromRgb(36, 43, 56));
+        var inactiveBorder = new SolidColorBrush(MediaColor.FromRgb(63, 73, 92));
+        var buttons = new[] { ToolMoveBtn, ToolRotateBtn, ToolScaleBtn, ToolPaintBtn, ToolEraseBtn };
+        for (var i = 0; i < buttons.Length; i++)
+        {
+            var isActive = TransformTool.SelectedIndex == i;
+            buttons[i].Background = isActive ? activeBg : inactiveBg;
+            buttons[i].BorderBrush = isActive ? activeBorder : inactiveBorder;
+        }
+    }
+
+    private void TransformTool_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateToolButtonHighlight();
+        UpdateGizmo();
+    }
 
     private void SceneViewport_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateGizmo();
 
@@ -803,6 +876,12 @@ public partial class MainWindow : Window
         if (GizmoLayer is null || EntityList is null || TransformTool is null) return;
         GizmoLayer.Children.Clear();
         if (_playing) return;
+
+        // Draw subtle SPAWN marker label
+        if (_map is not null && TryProjectWorldPoint(new Point3D(SceneMetrics.GridToWorld(_map.Spawn.X), 0.55, SceneMetrics.GridToWorld(_map.Spawn.Y)), out var spawnPt))
+        {
+            AddViewportLabel(spawnPt.X - 22, spawnPt.Y - 22, "SPAWN", Brushes.MediumSpringGreen);
+        }
 
         // Highlight selected point light with a golden halo
         if (LightList?.SelectedItem is PointLightDocument selectedLight &&
@@ -837,6 +916,24 @@ public partial class MainWindow : Window
         AddGizmoHandle(xEnd, Brushes.OrangeRed, 9, isScale);
         AddGizmoHandle(yEnd, Brushes.LimeGreen, 9, isScale);
         AddGizmoHandle(zEnd, Brushes.DodgerBlue, 9, isScale);
+        AddViewportLabel(origin.X + 12, origin.Y + 12, entity.Label, Brushes.White);
+    }
+
+    private void AddViewportLabel(double x, double y, string text, Brush foreground)
+    {
+        var badge = new Border
+        {
+            Background = new SolidColorBrush(MediaColor.FromArgb(190, 20, 24, 33)),
+            BorderBrush = new SolidColorBrush(MediaColor.FromArgb(170, 58, 69, 90)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(5, 1, 5, 1),
+            IsHitTestVisible = false,
+            Child = new TextBlock { Text = text, Foreground = foreground, FontSize = 10, FontWeight = FontWeights.SemiBold }
+        };
+        Canvas.SetLeft(badge, x);
+        Canvas.SetTop(badge, y);
+        GizmoLayer.Children.Add(badge);
     }
 
     private void AddGizmoLine(Point start, Point end, Brush brush, double width) =>
@@ -1025,8 +1122,15 @@ public partial class MainWindow : Window
                     var depth = Math.Max(0.1, Vector3D.DotProduct(center - camera.Position, look));
                     var worldPerPixel = 2 * depth * Math.Tan(camera.FieldOfView * Math.PI / 360) / SceneViewport.ActualHeight;
                     var delta = (right * moveDx - screenUp * moveDy) * worldPerPixel;
-                    entity.X = _gizmoEntityX + SceneMetrics.WorldToGrid(delta.X);
-                    entity.Y = _gizmoEntityY + SceneMetrics.WorldToGrid(delta.Z);
+                    var nextX = _gizmoEntityX + SceneMetrics.WorldToGrid(delta.X);
+                    var nextZ = _gizmoEntityY + SceneMetrics.WorldToGrid(delta.Z);
+                    if (SnapToGridCheck?.IsChecked == true)
+                    {
+                        nextX = Math.Round(nextX * 2.0) / 2.0;
+                        nextZ = Math.Round(nextZ * 2.0) / 2.0;
+                    }
+                    entity.X = nextX;
+                    entity.Y = nextZ;
                 }
                 break;
         }
@@ -1181,6 +1285,27 @@ public partial class MainWindow : Window
         RenderScene();
         MarkDirty();
         LogInfo("Luz puntual añadida.");
+    }
+
+    private void SyncSpawnFields()
+    {
+        if (_map is null || SpawnXBox is null) return;
+        _updatingInspector = true;
+        SpawnXBox.Text = _map.Spawn.X.ToString("0.##", CultureInfo.InvariantCulture);
+        SpawnZBox.Text = _map.Spawn.Y.ToString("0.##", CultureInfo.InvariantCulture);
+        SpawnAngleBox.Text = (_map.Spawn.Ang * 180.0 / Math.PI).ToString("0.#", CultureInfo.InvariantCulture);
+        _updatingInspector = false;
+    }
+
+    private void SpawnProperty_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_updatingInspector || _map is null) return;
+        RecordUndoSnapshot();
+        if (double.TryParse(SpawnXBox.Text, CultureInfo.InvariantCulture, out var sx)) _map.Spawn.X = sx;
+        if (double.TryParse(SpawnZBox.Text, CultureInfo.InvariantCulture, out var sz)) _map.Spawn.Y = sz;
+        if (double.TryParse(SpawnAngleBox.Text, CultureInfo.InvariantCulture, out var deg)) _map.Spawn.Ang = deg * Math.PI / 180.0;
+        RenderScene();
+        MarkDirty();
     }
 
     private void SyncLightingFields()

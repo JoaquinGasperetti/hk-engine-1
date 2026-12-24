@@ -3,12 +3,14 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:hx="http://helix-toolkit.org/wpf/SharpDX"
         Title="HK Engine Studio" Height="940" Width="1560" MinHeight="720" MinWidth="1160"
-        WindowStartupLocation="CenterScreen" Background="#101319" Foreground="#edf0f6">
+        WindowStartupLocation="CenterScreen" Background="#101319" Foreground="#eef2f8">
     <DockPanel>
-        <Menu DockPanel.Dock="Top" Background="#191d25" Foreground="#e4e8f0" Padding="7,4">
+        <Menu DockPanel.Dock="Top" Padding="6,3">
             <MenuItem Header="Archivo">
                 <MenuItem Header="Nuevo proyecto…" Click="NewProject_Click"/>
                 <MenuItem Header="Abrir proyecto…" Click="OpenProject_Click"/>
+                <MenuItem Header="Propiedades del proyecto…" Click="ProjectSettings_Click"/>
+                <Separator/>
                 <MenuItem Header="Nuevo mapa…" Click="NewMap_Click"/>
                 <MenuItem Header="Guardar mapa" InputGestureText="Ctrl+S" Click="SaveMap_Click"/>
                 <MenuItem Header="Importar modelo…" Click="ImportModel_Click"/>
@@ -32,15 +34,19 @@
                 <MenuItem Header="Añadir ítem" Click="AddItem_Click"/>
                 <Separator/>
                 <MenuItem Header="Añadir luz puntual" Click="AddLight_Click"/>
-                <MenuItem Header="Encuadrar" InputGestureText="F" Click="FrameScene_Click"/>
                 <Separator/>
+                <MenuItem Header="Regenerar sala 12×12" Click="ResetRoom12_Click"/>
+                <MenuItem Header="Regenerar sala 16×16" Click="ResetRoom16_Click"/>
+                <MenuItem Header="Regenerar sala 24×24" Click="ResetRoom24_Click"/>
+                <Separator/>
+                <MenuItem Header="Encuadrar" InputGestureText="F" Click="FrameScene_Click"/>
                 <MenuItem Header="Validar escena" Click="ValidateScene_Click"/>
             </MenuItem>
         </Menu>
 
-        <Border DockPanel.Dock="Bottom" Background="#191d25" BorderBrush="#2b303a" BorderThickness="0,1,0,0" Padding="10,5">
+        <Border DockPanel.Dock="Bottom" Background="#191d25" BorderBrush="#2e3543" BorderThickness="0,1,0,0" Padding="10,5">
             <DockPanel>
-                <TextBlock x:Name="RenderStats" DockPanel.Dock="Right" Foreground="#9099a8"/>
+                <TextBlock x:Name="RenderStats" DockPanel.Dock="Right" Foreground="#93a0b4"/>
                 <TextBlock x:Name="StatusText" Text="Listo" Foreground="#b4bdca"/>
             </DockPanel>
         </Border>
@@ -51,22 +57,25 @@
                 <ColumnDefinition Width="5"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="5"/>
-                <ColumnDefinition Width="310"/>
+                <ColumnDefinition Width="315"/>
             </Grid.ColumnDefinitions>
 
             <!-- PANEL IZQUIERDO: PROYECTO Y MAPAS -->
             <Border Grid.Column="0" Background="#171a21" Padding="11">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Top">
-                        <TextBlock Text="PROYECTO" FontSize="11" FontWeight="Bold" Foreground="#8994a5" Margin="4,4,4,6"/>
+                        <DockPanel Margin="4,4,4,4">
+                            <Button DockPanel.Dock="Right" Content="⚙" ToolTip="Propiedades del proyecto" Padding="6,1" FontSize="11" Click="ProjectSettings_Click"/>
+                            <TextBlock Text="PROYECTO" FontSize="11" FontWeight="Bold" Foreground="#93a0b4" VerticalAlignment="Center"/>
+                        </DockPanel>
                         <TextBlock x:Name="ProjectName" Text="Sin proyecto" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Margin="4,0,4,14"/>
                         <DockPanel Margin="4,0,4,6">
                             <Button DockPanel.Dock="Right" Content="+ Mapa" Padding="7,2" FontSize="11" Click="NewMap_Click"/>
-                            <TextBlock Text="MAPAS" FontSize="11" FontWeight="Bold" Foreground="#8994a5" VerticalAlignment="Center"/>
+                            <TextBlock Text="MAPAS" FontSize="11" FontWeight="Bold" Foreground="#93a0b4" VerticalAlignment="Center"/>
                         </DockPanel>
                     </StackPanel>
-                    <TextBlock DockPanel.Dock="Bottom" Text="Atajos: RMB+WASD volar · W/E/R herramienta · F encuadrar · Ctrl+Z/Y · F5 probar" Foreground="#6d7889" FontSize="10" TextWrapping="Wrap" Margin="4,10,4,0"/>
-                    <ListBox x:Name="MapList" Background="Transparent" BorderThickness="0" Foreground="#e4e8f0" SelectionChanged="MapList_SelectionChanged"/>
+                    <TextBlock DockPanel.Dock="Bottom" Text="Atajos: Clic der.+WASD volar · W/E/R herramienta · F encuadrar · Ctrl+Z/Y · F5 probar" Foreground="#748094" FontSize="10" TextWrapping="Wrap" Margin="4,10,4,0"/>
+                    <ListBox x:Name="MapList" Background="Transparent" BorderThickness="0" SelectionChanged="MapList_SelectionChanged"/>
                 </DockPanel>
             </Border>
 
@@ -94,58 +103,67 @@
                     <Border x:Name="PlayHud" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="14" Padding="14,9" Background="#d9182028" CornerRadius="5" Visibility="Collapsed" IsHitTestVisible="False">
                         <TextBlock Text="MODO PRUEBA · WASD mover · Shift correr · Flechas o Clic Der. mirar · ESC volver" FontSize="12" FontWeight="SemiBold"/>
                     </Border>
-                    <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14" Padding="11,8" Background="#d91b2028" CornerRadius="5" IsHitTestVisible="False">
+                    <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14" Padding="11,7" Background="#d9191d25" BorderBrush="#2e3543" BorderThickness="1" CornerRadius="5" IsHitTestVisible="False">
                         <StackPanel>
                             <TextBlock x:Name="ViewportSceneName" Text="VIEWPORT 3D" FontSize="12" FontWeight="Bold"/>
-                            <TextBlock Text="DirectX 11 · Shadow maps · PBR" FontSize="11" Foreground="#9ba5b5" Margin="0,2,0,0"/>
+                            <TextBlock Text="DirectX 11 · Shadow maps · PBR" FontSize="10" Foreground="#93a0b4" Margin="0,2,0,0"/>
                         </StackPanel>
                     </Border>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14,72,0,0" Background="#d91b2028">
-                        <TextBlock Text="HERRAMIENTA" VerticalAlignment="Center" Margin="8,0,5,0" FontSize="10" Foreground="#aeb8c8"/>
-                        <ComboBox x:Name="TransformTool" Width="125" SelectedIndex="0" SelectionChanged="TransformTool_Changed" Padding="5" Background="#222a36" Foreground="#edf0f6">
-                            <ComboBoxItem Content="Mover (W)"/>
-                            <ComboBoxItem Content="Rotar (E)"/>
-                            <ComboBoxItem Content="Escalar (R)"/>
-                            <ComboBoxItem Content="Pintar bloque"/>
-                            <ComboBoxItem Content="Borrar bloque"/>
-                        </ComboBox>
-                        <TextBlock Text="BLOQUE" VerticalAlignment="Center" Margin="8,0,4,0" FontSize="10" Foreground="#aeb8c8"/>
-                        <ComboBox x:Name="BrushTileBox" Width="105" SelectedIndex="0" Padding="5" Background="#222a36" Foreground="#edf0f6">
-                            <ComboBoxItem Content="1 · Hormigón"/>
-                            <ComboBoxItem Content="2 · Óxido"/>
-                            <ComboBoxItem Content="3 · Carmesí"/>
-                            <ComboBoxItem Content="4 · Verde"/>
-                            <ComboBoxItem Content="5 · Dorado"/>
-                        </ComboBox>
-                    </StackPanel>
+
+                    <!-- BARRA DE HERRAMIENTAS VISUAL (BOTONES DIRECTOS + SNAP) -->
+                    <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14,68,0,0" Padding="5" Background="#e0191d25" BorderBrush="#2e3543" BorderThickness="1" CornerRadius="5">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ComboBox x:Name="TransformTool" Visibility="Collapsed" SelectedIndex="0" SelectionChanged="TransformTool_Changed">
+                                <ComboBoxItem Content="Mover"/>
+                                <ComboBoxItem Content="Rotar"/>
+                                <ComboBoxItem Content="Escalar"/>
+                                <ComboBoxItem Content="Pintar"/>
+                                <ComboBoxItem Content="Borrar"/>
+                            </ComboBox>
+                            <Button x:Name="ToolMoveBtn" Content="Mover" ToolTip="Mover entidad (W)" Padding="8,4" Margin="0,0,3,0" FontSize="11" Click="SelectToolMove_Click"/>
+                            <Button x:Name="ToolRotateBtn" Content="Rotar" ToolTip="Rotar entidad (E)" Padding="8,4" Margin="0,0,3,0" FontSize="11" Click="SelectToolRotate_Click"/>
+                            <Button x:Name="ToolScaleBtn" Content="Escalar" ToolTip="Escalar entidad (R)" Padding="8,4" Margin="0,0,6,0" FontSize="11" Click="SelectToolScale_Click"/>
+                            <Button x:Name="ToolPaintBtn" Content="Pintar" ToolTip="Pintar bloques en la grilla" Padding="8,4" Margin="0,0,3,0" FontSize="11" Click="SelectToolPaint_Click"/>
+                            <Button x:Name="ToolEraseBtn" Content="Borrar" ToolTip="Convertir muro en suelo" Padding="8,4" Margin="0,0,6,0" FontSize="11" Click="SelectToolErase_Click"/>
+                            <ComboBox x:Name="BrushTileBox" Width="105" SelectedIndex="0" FontSize="11" ToolTip="Material del bloque al pintar">
+                                <ComboBoxItem Content="1 · Hormigón"/>
+                                <ComboBoxItem Content="2 · Óxido"/>
+                                <ComboBoxItem Content="3 · Carmesí"/>
+                                <ComboBoxItem Content="4 · Verde"/>
+                                <ComboBoxItem Content="5 · Dorado"/>
+                            </ComboBox>
+                            <CheckBox x:Name="SnapToGridCheck" Content="Snap" ToolTip="Ajustar entidades a pasos de 0.5 celdas al mover" VerticalAlignment="Center" Margin="8,0,4,0" FontSize="11"/>
+                        </StackPanel>
+                    </Border>
+
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="14">
-                        <Button x:Name="PlayButton" Content="▶ Probar" Padding="12,6" Margin="0,0,7,0" Click="PlayButton_Click" Background="#16654f" Foreground="White" BorderBrush="#23886a"/>
-                        <Button Content="Encuadrar" Padding="12,6" Click="FrameScene_Click" Background="#293243" Foreground="White" BorderBrush="#45516a"/>
+                        <Button x:Name="PlayButton" Content="▶ Probar" ToolTip="Iniciar/detener prueba (F5)" Padding="12,6" Margin="0,0,7,0" Click="PlayButton_Click" Background="#16654f" Foreground="White" BorderBrush="#23886a"/>
+                        <Button Content="Encuadrar" ToolTip="Encuadrar selección o mapa (F)" Padding="12,6" Click="FrameScene_Click"/>
                     </StackPanel>
                 </Grid>
 
                 <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch" Background="#292e38"/>
 
-                <Border Grid.Row="2" Background="#151820" Padding="6">
-                    <TabControl x:Name="BottomTabs" Background="#151820" BorderBrush="#292e38">
-                        <TabItem Header="Activos" Background="#1d222c" Foreground="#edf0f6">
-                            <DockPanel Margin="4">
-                                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,5">
+                <Border Grid.Row="2" Background="#151820">
+                    <TabControl x:Name="BottomTabs">
+                        <TabItem Header="Activos">
+                            <DockPanel Margin="8,6">
+                                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
                                     <Button Content="Refrescar" Padding="9,3" Margin="0,0,6,0" Click="RefreshAssets_Click"/>
                                     <Button Content="Asignar a entidad" Padding="9,3" Margin="0,0,6,0" Click="AssignAsset_Click"/>
                                     <Button Content="Importar nuevo…" Padding="9,3" Click="ImportModel_Click"/>
-                                    <TextBlock Text="Doble clic en un modelo 3D para asignarlo a la entidad seleccionada." VerticalAlignment="Center" Margin="12,0,0,0" FontSize="11" Foreground="#7f8a9c"/>
+                                    <TextBlock Text="Doble clic en un modelo 3D para asignarlo a la entidad seleccionada." VerticalAlignment="Center" Margin="12,0,0,0" FontSize="11" Foreground="#8895a9"/>
                                 </StackPanel>
-                                <ListBox x:Name="AssetList" Background="#101319" BorderBrush="#292e38" Foreground="#dce3ee" MouseDoubleClick="AssetList_MouseDoubleClick"/>
+                                <ListBox x:Name="AssetList" MouseDoubleClick="AssetList_MouseDoubleClick"/>
                             </DockPanel>
                         </TabItem>
-                        <TabItem Header="Consola" Background="#1d222c" Foreground="#edf0f6">
-                            <DockPanel Margin="4">
-                                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,5">
+                        <TabItem Header="Consola">
+                            <DockPanel Margin="8,6">
+                                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
                                     <Button Content="Validar escena" Padding="9,3" Margin="0,0,6,0" Click="ValidateScene_Click"/>
                                     <Button Content="Limpiar" Padding="9,3" Click="ClearConsole_Click"/>
                                 </StackPanel>
-                                <ListBox x:Name="ConsoleList" Background="#101319" BorderBrush="#292e38" Foreground="#cbd5e4" FontFamily="Consolas" FontSize="11"/>
+                                <ListBox x:Name="ConsoleList" FontFamily="Consolas" FontSize="11"/>
                             </DockPanel>
                         </TabItem>
                     </TabControl>
@@ -159,83 +177,90 @@
                 <DockPanel>
                     <ScrollViewer DockPanel.Dock="Top" VerticalScrollBarVisibility="Auto">
                         <StackPanel>
-                            <TextBlock Text="JERARQUÍA" FontSize="11" FontWeight="Bold" Foreground="#8994a5" Margin="3,2,3,6"/>
-                            <ListBox x:Name="EntityList" Height="165" Background="#11141a" BorderBrush="#292e38" Foreground="#e4e8f0" SelectionChanged="EntityList_SelectionChanged"/>
+                            <TextBlock Text="JERARQUÍA" FontSize="11" FontWeight="Bold" Foreground="#93a0b4" Margin="3,2,3,6"/>
+                            <ListBox x:Name="EntityList" Height="155" SelectionChanged="EntityList_SelectionChanged"/>
                             <StackPanel Orientation="Horizontal" Margin="0,7,0,14">
                                 <Button Content="+ Entidad" Click="AddEntity_Click" Padding="8,4" Margin="0,0,5,0"/>
                                 <Button Content="Duplicar" Click="DuplicateEntity_Click" Padding="8,4" Margin="0,0,5,0"/>
                                 <Button Content="− Eliminar" Click="DeleteEntity_Click" Padding="8,4"/>
                             </StackPanel>
 
-                            <TextBlock Text="INSPECTOR" FontSize="11" FontWeight="Bold" Foreground="#8994a5" Margin="3,0,3,8"/>
-                            <TextBlock Text="Nombre" Foreground="#929bad" FontSize="11"/>
-                            <TextBox x:Name="EntityLabel" Margin="0,3,0,7" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" TextChanged="EntityProperty_Changed"/>
-                            <TextBlock Text="Tipo" Foreground="#929bad" FontSize="11"/>
-                            <ComboBox x:Name="EntityKind" Margin="0,3,0,7" SelectionChanged="EntityProperty_Changed">
+                            <TextBlock Text="INSPECTOR DE ENTIDAD" FontSize="11" FontWeight="Bold" Foreground="#93a0b4" Margin="3,0,3,7"/>
+                            <TextBlock Text="Nombre" Foreground="#93a0b4" FontSize="11"/>
+                            <TextBox x:Name="EntityLabel" Margin="0,3,0,6" TextChanged="EntityProperty_Changed"/>
+                            <TextBlock Text="Tipo" Foreground="#93a0b4" FontSize="11"/>
+                            <ComboBox x:Name="EntityKind" Margin="0,3,0,6" SelectionChanged="EntityProperty_Changed">
                                 <ComboBoxItem Content="item"/><ComboBoxItem Content="switch"/><ComboBoxItem Content="npc"/><ComboBoxItem Content="enemy"/><ComboBoxItem Content="prop"/>
                             </ComboBox>
 
-                            <TextBlock Text="Posición en grilla (X, Z) · Altura mundo (Y)" Foreground="#929bad" FontSize="10" Margin="0,0,0,3"/>
+                            <TextBlock Text="Posición grilla (X, Z) · Altura mundo (Y)" Foreground="#93a0b4" FontSize="10" Margin="0,0,0,3"/>
                             <UniformGrid Columns="3" Margin="0,0,0,6">
-                                <StackPanel Margin="0,0,3,0"><TextBlock Text="X" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="EntityX" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="EntityPosition_Changed"/></StackPanel>
-                                <StackPanel Margin="2,0,2,0"><TextBlock Text="Y (m)" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="EntityModelY" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="EntityPosition_Changed"/></StackPanel>
-                                <StackPanel Margin="3,0,0,0"><TextBlock Text="Z" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="EntityZ" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="EntityPosition_Changed"/></StackPanel>
+                                <StackPanel Margin="0,0,3,0"><TextBlock Text="X" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="EntityX" LostFocus="EntityPosition_Changed"/></StackPanel>
+                                <StackPanel Margin="2,0,2,0"><TextBlock Text="Y (m)" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="EntityModelY" LostFocus="EntityPosition_Changed"/></StackPanel>
+                                <StackPanel Margin="3,0,0,0"><TextBlock Text="Z" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="EntityZ" LostFocus="EntityPosition_Changed"/></StackPanel>
                             </UniformGrid>
 
                             <UniformGrid Columns="2" Margin="0,0,0,6">
-                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Rotación Y (°)" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="EntityRotationY" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="EntityPosition_Changed"/></StackPanel>
-                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Escala" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="EntityScale" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="EntityPosition_Changed"/></StackPanel>
+                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Rotación Y (°)" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="EntityRotationY" LostFocus="EntityPosition_Changed"/></StackPanel>
+                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Escala" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="EntityScale" LostFocus="EntityPosition_Changed"/></StackPanel>
                             </UniformGrid>
 
-                            <TextBlock Text="Modelo 3D" Foreground="#929bad" FontSize="10"/>
+                            <TextBlock Text="Modelo 3D" Foreground="#93a0b4" FontSize="10"/>
                             <DockPanel Margin="0,3,0,6">
                                 <Button DockPanel.Dock="Right" Content="Quitar" Padding="7,3" Margin="4,0,0,0" Click="ClearModel_Click"/>
                                 <Button DockPanel.Dock="Right" Content="Importar…" Padding="7,3" Margin="4,0,0,0" Click="ImportModel_Click"/>
                                 <TextBlock x:Name="EntityModelText" Text="Sin modelo (bloque)" VerticalAlignment="Center" Foreground="#9aa5b5" FontSize="10" TextTrimming="CharacterEllipsis"/>
                             </DockPanel>
 
-                            <TextBlock Text="Diálogo / Nota" Foreground="#929bad" FontSize="10"/>
-                            <TextBox x:Name="EntityDialog" Margin="0,3,0,4" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" TextChanged="EntityProperty_Changed"/>
+                            <TextBlock Text="Diálogo / Nota" Foreground="#93a0b4" FontSize="10"/>
+                            <TextBox x:Name="EntityDialog" Margin="0,3,0,4" TextChanged="EntityProperty_Changed"/>
 
-                            <TextBlock Text="ATMÓSFERA E ILUMINACIÓN" FontSize="11" FontWeight="Bold" Foreground="#8994a5" Margin="3,15,3,6"/>
+                            <TextBlock Text="SPAWN DEL JUGADOR" FontSize="11" FontWeight="Bold" Foreground="#93a0b4" Margin="3,14,3,6"/>
+                            <UniformGrid Columns="3" Margin="0,0,0,4">
+                                <StackPanel Margin="0,0,3,0"><TextBlock Text="X" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="SpawnXBox" LostFocus="SpawnProperty_Changed"/></StackPanel>
+                                <StackPanel Margin="2,0,2,0"><TextBlock Text="Z" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="SpawnZBox" LostFocus="SpawnProperty_Changed"/></StackPanel>
+                                <StackPanel Margin="3,0,0,0"><TextBlock Text="Áng (°)" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="SpawnAngleBox" LostFocus="SpawnProperty_Changed"/></StackPanel>
+                            </UniformGrid>
+
+                            <TextBlock Text="ATMÓSFERA E ILUMINACIÓN" FontSize="11" FontWeight="Bold" Foreground="#93a0b4" Margin="3,14,3,6"/>
                             <UniformGrid Columns="2" Margin="0,2,0,6">
-                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Fondo (#RRGGBB)" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="BackgroundColorBox" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="LightingProperty_Changed"/></StackPanel>
-                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Modo luz" FontSize="10" Foreground="#8994a5"/><ComboBox x:Name="LightingModeBox" Padding="4" SelectionChanged="LightingProperty_Changed"><ComboBoxItem Content="realtime"/><ComboBoxItem Content="baked"/></ComboBox></StackPanel>
+                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Fondo (#RRGGBB)" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="BackgroundColorBox" LostFocus="LightingProperty_Changed"/></StackPanel>
+                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Modo luz" FontSize="10" Foreground="#93a0b4"/><ComboBox x:Name="LightingModeBox" SelectionChanged="LightingProperty_Changed"><ComboBoxItem Content="realtime"/><ComboBoxItem Content="baked"/></ComboBox></StackPanel>
                             </UniformGrid>
                             <UniformGrid Columns="2" Margin="0,2,0,6">
-                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Color sol" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="SunColor" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="LightingProperty_Changed"/></StackPanel>
-                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Intensidad sol" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="SunIntensity" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="LightingProperty_Changed"/></StackPanel>
+                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Color sol" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="SunColor" LostFocus="LightingProperty_Changed"/></StackPanel>
+                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Intensidad sol" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="SunIntensity" LostFocus="LightingProperty_Changed"/></StackPanel>
                             </UniformGrid>
                             <UniformGrid Columns="2" Margin="0,0,0,6">
-                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Azimut" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="SunYaw" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="LightingProperty_Changed"/></StackPanel>
-                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Elevación" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="SunElevation" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="LightingProperty_Changed"/></StackPanel>
+                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Azimut" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="SunYaw" LostFocus="LightingProperty_Changed"/></StackPanel>
+                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Elevación" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="SunElevation" LostFocus="LightingProperty_Changed"/></StackPanel>
                             </UniformGrid>
                             <UniformGrid Columns="2" Margin="0,0,0,6">
-                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Luz ambiente" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="AmbientLevel" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="LightingProperty_Changed"/></StackPanel>
-                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Multiplicador atm." FontSize="10" Foreground="#8994a5"/><TextBox x:Name="LightMultiplier" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="LightingProperty_Changed"/></StackPanel>
+                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Luz ambiente" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="AmbientLevel" LostFocus="LightingProperty_Changed"/></StackPanel>
+                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Multiplicador atm." FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="LightMultiplier" LostFocus="LightingProperty_Changed"/></StackPanel>
                             </UniformGrid>
-                            <TextBlock Text="Resolución de sombras (256–4096)" FontSize="10" Foreground="#8994a5"/>
-                            <TextBox x:Name="ShadowResolutionBox" Padding="5" Margin="0,3,0,6" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="LightingProperty_Changed"/>
-                            <CheckBox x:Name="DynamicShadows" Content="Sombras dinámicas del sol" Foreground="#cbd3df" FontSize="11" Margin="0,2,0,0" Checked="LightingProperty_Changed" Unchecked="LightingProperty_Changed"/>
+                            <TextBlock Text="Resolución de sombras (256–4096)" FontSize="10" Foreground="#93a0b4"/>
+                            <TextBox x:Name="ShadowResolutionBox" Margin="0,3,0,6" LostFocus="LightingProperty_Changed"/>
+                            <CheckBox x:Name="DynamicShadows" Content="Sombras dinámicas del sol" Margin="0,2,0,0" Checked="LightingProperty_Changed" Unchecked="LightingProperty_Changed"/>
 
-                            <TextBlock Text="LUCES PUNTUALES" FontSize="11" FontWeight="Bold" Foreground="#8994a5" Margin="3,15,3,6"/>
-                            <ListBox x:Name="LightList" Height="88" Background="#11141a" BorderBrush="#292e38" Foreground="#e4e8f0" SelectionChanged="LightList_SelectionChanged"/>
+                            <TextBlock Text="LUCES PUNTUALES" FontSize="11" FontWeight="Bold" Foreground="#93a0b4" Margin="3,14,3,6"/>
+                            <ListBox x:Name="LightList" Height="88" SelectionChanged="LightList_SelectionChanged"/>
                             <StackPanel Orientation="Horizontal" Margin="0,6,0,7">
                                 <Button Content="+ Luz" Click="AddLight_Click" Padding="9,4" Margin="0,0,6,0"/>
                                 <Button Content="− Eliminar luz" Click="DeleteLight_Click" Padding="9,4"/>
                             </StackPanel>
-                            <TextBlock Text="Posición 3D · unidades de mundo" Foreground="#929bad" FontSize="10"/>
+                            <TextBlock Text="Posición 3D · unidades de mundo" Foreground="#93a0b4" FontSize="10"/>
                             <UniformGrid Columns="3" Margin="0,3,0,6">
-                                <TextBox x:Name="LightX" ToolTip="X" Margin="0,0,3,0" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="PointLightProperty_Changed"/>
-                                <TextBox x:Name="LightY" ToolTip="Y" Margin="2,0,2,0" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="PointLightProperty_Changed"/>
-                                <TextBox x:Name="LightZ" ToolTip="Z" Margin="3,0,0,0" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="PointLightProperty_Changed"/>
+                                <TextBox x:Name="LightX" ToolTip="X" Margin="0,0,3,0" LostFocus="PointLightProperty_Changed"/>
+                                <TextBox x:Name="LightY" ToolTip="Y" Margin="2,0,2,0" LostFocus="PointLightProperty_Changed"/>
+                                <TextBox x:Name="LightZ" ToolTip="Z" Margin="3,0,0,0" LostFocus="PointLightProperty_Changed"/>
                             </UniformGrid>
                             <UniformGrid Columns="2">
-                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Color" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="LightColor" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="PointLightProperty_Changed"/></StackPanel>
-                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Alcance" FontSize="10" Foreground="#8994a5"/><TextBox x:Name="LightRange" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="PointLightProperty_Changed"/></StackPanel>
+                                <StackPanel Margin="0,0,4,0"><TextBlock Text="Color" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="LightColor" LostFocus="PointLightProperty_Changed"/></StackPanel>
+                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Alcance" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="LightRange" LostFocus="PointLightProperty_Changed"/></StackPanel>
                             </UniformGrid>
-                            <TextBlock Text="Intensidad" FontSize="10" Foreground="#8994a5" Margin="0,5,0,0"/>
-                            <TextBox x:Name="LightIntensity" Padding="5" Background="#101319" Foreground="#edf0f6" BorderBrush="#303743" LostFocus="PointLightProperty_Changed"/>
+                            <TextBlock Text="Intensidad" FontSize="10" Foreground="#93a0b4" Margin="0,5,0,0"/>
+                            <TextBox x:Name="LightIntensity" LostFocus="PointLightProperty_Changed"/>
                         </StackPanel>
                     </ScrollViewer>
                     <TextBlock DockPanel.Dock="Bottom" Text="Guardado JSON · escena local" Foreground="#717b8b" FontSize="10" Margin="2,10,2,0"/>
