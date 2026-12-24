@@ -41,6 +41,7 @@ public partial class MainWindow : Window
     private readonly DefaultEffectsManager _effectsManager = new();
     private readonly Stopwatch _gameClock = new();
     private readonly Dictionary<string, HelixToolkitScene> _modelCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<EntityDocument, Element3D> _entityModels = new();
     private long _lastGameTimestamp;
     private int _appliedShadowResolution = -1;
     private bool _gizmoDragging;
@@ -114,6 +115,8 @@ public partial class MainWindow : Window
         if (MapList.SelectedItem is not MapEntry entry) return;
         try
         {
+            _modelCache.Clear();
+            _entityModels.Clear();
             _activeMapFile = entry.Path;
             _map = ProjectFiles.LoadMap(entry.Path);
             ViewportSceneName.Text = _map.Name;
@@ -356,7 +359,19 @@ public partial class MainWindow : Window
         }
         try
         {
-            if (!_modelCache.TryGetValue(path, out var scene))
+            if (_entityModels.TryGetValue(entity, out var existing) && existing is SceneNodeGroupModel3D existingGroup)
+            {
+                existingGroup.Transform = EntityTransform(entity, true);
+                WorldGeometry.Children.Add(existingGroup);
+                return;
+            }
+            var alreadyUsed = _entityModels.Any(pair => !ReferenceEquals(pair.Key, entity) && string.Equals(pair.Key.Model, entity.Model, StringComparison.OrdinalIgnoreCase));
+            HelixToolkitScene scene;
+            if (alreadyUsed)
+                scene = new Importer().Load(path) ?? throw new InvalidDataException("El importador no devolvió una escena.");
+            else if (_modelCache.TryGetValue(path, out var cachedScene))
+                scene = cachedScene;
+            else
             {
                 scene = new Importer().Load(path) ?? throw new InvalidDataException("El importador no devolvió una escena.");
                 _modelCache[path] = scene;
@@ -364,6 +379,7 @@ public partial class MainWindow : Window
             var sourceNode = scene.Root ?? throw new InvalidDataException("El archivo no contiene una escena 3D.");
             var modelGroup = new SceneNodeGroupModel3D { Transform = EntityTransform(entity, true) };
             modelGroup.AddNode(sourceNode);
+            _entityModels[entity] = modelGroup;
             WorldGeometry.Children.Add(modelGroup);
         }
         catch (Exception ex)
@@ -377,7 +393,16 @@ public partial class MainWindow : Window
     {
         var builder = new MeshBuilder();
         builder.AddBox(new Vector3(0, 0.62f, 0), 0.72f, 1.24f, 0.72f);
-        AddMesh(builder, Material("#b7c5d9", 0.9f, 0.3f), true, EntityTransform(entity, false));
+        var model = new MeshGeometryModel3D
+        {
+            Geometry = Converter.ToMeshGeometry3D(builder.ToMesh()),
+            Material = Material("#b7c5d9", 0.9f, 0.3f),
+            Transform = EntityTransform(entity, false),
+            IsThrowingShadow = true,
+            IsHitTestVisible = false
+        };
+        _entityModels[entity] = model;
+        WorldGeometry.Children.Add(model);
     }
 
     private static Transform3DGroup EntityTransform(EntityDocument entity, bool importedModel)
@@ -504,9 +529,11 @@ public partial class MainWindow : Window
             default:
                 if (SceneViewport.Camera is WpfPerspectiveCamera camera && SceneViewport.ActualHeight > 0)
                 {
-                    var look = camera.LookDirection;
-                    look.Normalize();
+            var look = camera.LookDirection;
+            if (look.LengthSquared < 1e-8) return;
+            look.Normalize();
                     var right = Vector3D.CrossProduct(look, camera.UpDirection);
+            if (right.LengthSquared < 1e-8) return;
                     right.Normalize();
                     var screenUp = Vector3D.CrossProduct(right, look);
                     var center = new Point3D(_gizmoEntityX * 2, entity.ModelY + 0.75, _gizmoEntityY * 2);
@@ -519,7 +546,9 @@ public partial class MainWindow : Window
                 break;
         }
         SyncSelectedEntityFields(entity);
-        RenderScene();
+        if (_entityModels.TryGetValue(entity, out var model)) model.Transform = EntityTransform(entity, entity.Model is not null);
+        UpdateGizmo();
+        SceneViewport.InvalidateRender();
         MarkDirty();
     }
 
@@ -533,6 +562,9 @@ public partial class MainWindow : Window
         _gizmoDragging = false;
         Mouse.Capture(null);
         SceneViewport.IsRotationEnabled = !_playing;
+        if (EntityList.SelectedItem is EntityDocument entity && _entityModels.TryGetValue(entity, out var model))
+            model.Transform = EntityTransform(entity, entity.Model is not null);
+        SceneViewport.InvalidateRender();
         UpdateGizmo();
     }
 
@@ -707,6 +739,8 @@ public partial class MainWindow : Window
             Directory.CreateDirectory(targetDirectory);
             var target = Path.Combine(targetDirectory, Path.GetFileName(dialog.FileName));
             File.Copy(dialog.FileName, target, true);
+            _modelCache.Remove(Path.GetFullPath(target));
+            _entityModels.Remove(entity);
             CopyModelDependencies(dialog.FileName, targetDirectory);
             entity.Model = Path.GetRelativePath(projectRoot, target).Replace('\\', '/');
             RenderScene();
@@ -815,6 +849,7 @@ public partial class MainWindow : Window
         camera.LookDirection = new Vector3D(-cols * 1.2, -Math.Max(9, Math.Max(rows, cols) * 0.8), -rows * 1.8);
         camera.Position = new Point3D(center.X + cols * 1.2, center.Y + Math.Max(10, Math.Max(rows, cols)), center.Z + rows * 1.8);
         SceneViewport.InvalidateRender();
+        UpdateGizmo();
     }
 
     private void MarkDirty() => StatusText.Text = "Cambios sin guardar · Archivo → Guardar mapa";
