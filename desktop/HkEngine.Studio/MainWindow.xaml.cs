@@ -401,6 +401,9 @@ public partial class MainWindow : Window
             var runtimeExe = FindRuntimeExecutable();
             if (runtimeExe is not null)
             {
+                var runtimeDir = Path.GetDirectoryName(runtimeExe)!;
+                foreach (var file in Directory.EnumerateFiles(runtimeDir, "*.dll"))
+                    File.Copy(file, Path.Combine(targetRoot, Path.GetFileName(file)), true);
                 var destExe = Path.Combine(targetRoot, $"{Path.GetFileName(sourceRoot)}.exe");
                 File.Copy(runtimeExe, destExe, true);
                 LogInfo($"Juego exportado con ejecutable: {destExe}");
