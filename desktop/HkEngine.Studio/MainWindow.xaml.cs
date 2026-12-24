@@ -37,10 +37,7 @@ public partial class MainWindow : Window
     private bool _playing;
     private bool _dirty;
     private bool _restoringMapSelection;
-    private double _playerX;
-    private double _playerZ;
-    private double _playerYaw;
-    private double _playerPitch;
+    private PlaySession? _playSession;
     private readonly HashSet<Key> _pressedKeys = [];
     private readonly HashSet<Key> _editorKeys = [];
     private readonly DispatcherTimer _gameTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
@@ -70,7 +67,7 @@ public partial class MainWindow : Window
 
     private static readonly HashSet<Key> GameplayKeys =
     [
-        Key.W, Key.A, Key.S, Key.D,
+        Key.W, Key.A, Key.S, Key.D, Key.E,
         Key.Left, Key.Right, Key.Up, Key.Down,
         Key.LeftShift, Key.RightShift,
         Key.Escape
@@ -616,10 +613,7 @@ public partial class MainWindow : Window
         _playMouseLook = false;
         if (_playing)
         {
-            _playerX = _map.Spawn.X;
-            _playerZ = _map.Spawn.Y;
-            _playerYaw = _map.Spawn.Ang;
-            _playerPitch = 0;
+            _playSession = new PlaySession(_map);
             _pressedKeys.Clear();
             _editorKeys.Clear();
             _gameClock.Restart();
@@ -628,12 +622,17 @@ public partial class MainWindow : Window
             SceneViewport.IsPanEnabled = false;
             SceneViewport.IsZoomEnabled = false;
             PlayHud.Visibility = Visibility.Visible;
+            CrosshairDot.Visibility = Visibility.Visible;
+            PlayStatsHud.Visibility = Visibility.Visible;
+            InteractPromptHud.Visibility = Visibility.Collapsed;
+            DialogHud.Visibility = Visibility.Collapsed;
             PlayButton.Content = "■ Detener";
             PlayButton.Background = new SolidColorBrush(MediaColor.FromRgb(130, 45, 50));
             _gameTimer.Start();
             Focus();
             UpdateGizmo();
-            SetStatus("Modo prueba · WASD mover · Shift correr · Flechas o clic der. mirar · ESC volver");
+            UpdatePlayHud();
+            SetStatus("Modo prueba · WASD mover · Shift correr · E interactuar · Flechas o clic der. mirar · ESC volver");
             LogInfo("Modo prueba iniciado.");
             UpdateGameCamera();
         }
@@ -641,10 +640,15 @@ public partial class MainWindow : Window
         {
             _gameTimer.Stop();
             _pressedKeys.Clear();
+            _playSession = null;
             SceneViewport.IsRotationEnabled = true;
             SceneViewport.IsPanEnabled = true;
             SceneViewport.IsZoomEnabled = true;
             PlayHud.Visibility = Visibility.Collapsed;
+            CrosshairDot.Visibility = Visibility.Collapsed;
+            PlayStatsHud.Visibility = Visibility.Collapsed;
+            InteractPromptHud.Visibility = Visibility.Collapsed;
+            DialogHud.Visibility = Visibility.Collapsed;
             PlayButton.Content = "▶ Probar";
             PlayButton.Background = new SolidColorBrush(MediaColor.FromRgb(22, 101, 79));
             RenderScene();
@@ -660,6 +664,12 @@ public partial class MainWindow : Window
             if (e.Key == Key.Escape)
             {
                 PlayButton_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.E && !e.IsRepeat && _playSession is not null)
+            {
+                HandlePlayInteract();
                 e.Handled = true;
                 return;
             }
@@ -712,40 +722,94 @@ public partial class MainWindow : Window
         _editorKeys.Remove(e.Key);
     }
 
+    private void HandlePlayInteract()
+    {
+        if (_playSession is null) return;
+        var result = _playSession.TryInteract();
+        if (!result.Handled) return;
+
+        if (!string.IsNullOrWhiteSpace(result.LogMessage))
+            LogInfo($"[PLAY] {result.LogMessage}");
+
+        if (result.CollectedItem is not null && _entityModels.TryGetValue(result.CollectedItem, out var collectedModel))
+            collectedModel.Visibility = Visibility.Collapsed;
+
+        if (result.ToggledSwitch is not null &&
+            _entityModels.TryGetValue(result.ToggledSwitch, out var switchModel) &&
+            switchModel is MeshGeometryModel3D switchMesh)
+        {
+            var active = _playSession.IsSwitchActivated(result.ToggledSwitch);
+            switchMesh.Material = Material(active ? "#38bdf8" : "#25D6B1", 1f, 0.35f, emissive: active);
+        }
+
+        UpdatePlayHud();
+        SceneViewport.InvalidateRender();
+    }
+
+    private void UpdatePlayHud()
+    {
+        if (_playSession is null) return;
+        PlayStatsText.Text = $"Ítems: {_playSession.CollectedCount}/{_playSession.TotalItems} · Interruptores: {_playSession.ActivatedCount}/{_playSession.TotalSwitches}";
+
+        var prompt = _playSession.GetInteractionPrompt();
+        if (string.IsNullOrWhiteSpace(prompt))
+        {
+            InteractPromptHud.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            InteractPromptText.Text = prompt;
+            InteractPromptHud.Visibility = Visibility.Visible;
+        }
+
+        if (_playSession.HasActiveDialog)
+        {
+            DialogSpeakerText.Text = _playSession.ActiveDialogSpeaker.ToUpperInvariant();
+            DialogBodyText.Text = _playSession.ActiveDialogText;
+            DialogHud.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            DialogHud.Visibility = Visibility.Collapsed;
+        }
+    }
+
     private void UpdateGame()
     {
-        if (_map is null) return;
+        if (_map is null || _playSession is null) return;
         var timestamp = _gameClock.ElapsedTicks;
         var dt = Math.Clamp((timestamp - _lastGameTimestamp) / (double)Stopwatch.Frequency, 0, 0.05);
         _lastGameTimestamp = timestamp;
         var sprint = _pressedKeys.Contains(Key.LeftShift) || _pressedKeys.Contains(Key.RightShift);
         var speed = sprint ? 6.2 : 3.8;
-        if (_pressedKeys.Contains(Key.Left)) _playerYaw -= 1.8 * dt;
-        if (_pressedKeys.Contains(Key.Right)) _playerYaw += 1.8 * dt;
-        if (_pressedKeys.Contains(Key.Up)) _playerPitch = Math.Clamp(_playerPitch + 1.4 * dt, -1.1, 1.1);
-        if (_pressedKeys.Contains(Key.Down)) _playerPitch = Math.Clamp(_playerPitch - 1.4 * dt, -1.1, 1.1);
+        if (_pressedKeys.Contains(Key.Left)) _playSession.PlayerYaw -= 1.8 * dt;
+        if (_pressedKeys.Contains(Key.Right)) _playSession.PlayerYaw += 1.8 * dt;
+        if (_pressedKeys.Contains(Key.Up)) _playSession.PlayerPitch = Math.Clamp(_playSession.PlayerPitch + 1.4 * dt, -1.1, 1.1);
+        if (_pressedKeys.Contains(Key.Down)) _playSession.PlayerPitch = Math.Clamp(_playSession.PlayerPitch - 1.4 * dt, -1.1, 1.1);
         var forward = (_pressedKeys.Contains(Key.W) ? 1 : 0) - (_pressedKeys.Contains(Key.S) ? 1 : 0);
         var strafe = (_pressedKeys.Contains(Key.D) ? 1 : 0) - (_pressedKeys.Contains(Key.A) ? 1 : 0);
         var length = Math.Sqrt(forward * forward + strafe * strafe);
         if (length > 0)
         {
-            var vx = (Math.Cos(_playerYaw) * forward - Math.Sin(_playerYaw) * strafe) / length * speed * dt;
-            var vz = (Math.Sin(_playerYaw) * forward + Math.Cos(_playerYaw) * strafe) / length * speed * dt;
-            var nextX = _playerX + vx;
-            var nextZ = _playerZ + vz;
-            if (GridCollision.CanWalk(_map, nextX, _playerZ)) _playerX = nextX;
-            if (GridCollision.CanWalk(_map, _playerX, nextZ)) _playerZ = nextZ;
+            var vx = (Math.Cos(_playSession.PlayerYaw) * forward - Math.Sin(_playSession.PlayerYaw) * strafe) / length * speed * dt;
+            var vz = (Math.Sin(_playSession.PlayerYaw) * forward + Math.Cos(_playSession.PlayerYaw) * strafe) / length * speed * dt;
+            var nextX = _playSession.PlayerX + vx;
+            var nextZ = _playSession.PlayerZ + vz;
+            if (_playSession.CanWalkTo(nextX, _playSession.PlayerZ)) _playSession.PlayerX = nextX;
+            if (_playSession.CanWalkTo(_playSession.PlayerX, nextZ)) _playSession.PlayerZ = nextZ;
         }
+        _playSession.Update(dt);
+        UpdatePlayHud();
         UpdateGameCamera();
     }
 
     private void UpdateGameCamera()
     {
         var camera = SceneViewport.Camera;
-        if (camera is null) return;
-        camera.Position = new Point3D(SceneMetrics.GridToWorld(_playerX), SceneMetrics.PlayerEyeHeight, SceneMetrics.GridToWorld(_playerZ));
+        if (camera is null || _playSession is null) return;
+        camera.Position = new Point3D(SceneMetrics.GridToWorld(_playSession.PlayerX), SceneMetrics.PlayerEyeHeight, SceneMetrics.GridToWorld(_playSession.PlayerZ));
         camera.UpDirection = new Vector3D(0, 1, 0);
-        camera.LookDirection = new Vector3D(Math.Cos(_playerYaw) * Math.Cos(_playerPitch), Math.Sin(_playerPitch), Math.Sin(_playerYaw) * Math.Cos(_playerPitch));
+        camera.LookDirection = new Vector3D(Math.Cos(_playSession.PlayerYaw) * Math.Cos(_playSession.PlayerPitch), Math.Sin(_playSession.PlayerPitch), Math.Sin(_playSession.PlayerYaw) * Math.Cos(_playSession.PlayerPitch));
         SceneViewport.InvalidateRender();
     }
 
@@ -1085,9 +1149,12 @@ public partial class MainWindow : Window
                 var dx = current.X - _lastLookMousePos.X;
                 var dy = current.Y - _lastLookMousePos.Y;
                 _lastLookMousePos = current;
-                _playerYaw += dx * 0.0055;
-                _playerPitch = Math.Clamp(_playerPitch - dy * 0.0045, -1.1, 1.1);
-                UpdateGameCamera();
+                if (_playSession is not null)
+                {
+                    _playSession.PlayerYaw += dx * 0.0055;
+                    _playSession.PlayerPitch = Math.Clamp(_playSession.PlayerPitch - dy * 0.0045, -1.1, 1.1);
+                    UpdateGameCamera();
+                }
             }
             return;
         }

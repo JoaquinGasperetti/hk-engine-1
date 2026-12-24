@@ -100,8 +100,21 @@
                         <hx:GroupModel3D x:Name="WorldGeometry"/>
                     </hx:Viewport3DX>
                     <Canvas x:Name="GizmoLayer" IsHitTestVisible="False" ClipToBounds="True"/>
+                    <Ellipse x:Name="CrosshairDot" Width="6" Height="6" Fill="#e6eef8" Stroke="#101319" StrokeThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False"/>
+                    <Border x:Name="PlayStatsHud" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="14,56,14,0" Padding="12,6" Background="#dc171d27" BorderBrush="#334155" BorderThickness="1" CornerRadius="5" Visibility="Collapsed" IsHitTestVisible="False">
+                        <TextBlock x:Name="PlayStatsText" Text="Ítems: 0/0 · Interruptores: 0/0" FontSize="12" FontWeight="SemiBold" Foreground="#e2e8f0"/>
+                    </Border>
+                    <Border x:Name="InteractPromptHud" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,48,0,0" Padding="12,5" Background="#e6111827" BorderBrush="#3b82f6" BorderThickness="1" CornerRadius="4" Visibility="Collapsed" IsHitTestVisible="False">
+                        <TextBlock x:Name="InteractPromptText" Text="[E] Interactuar" FontSize="12" FontWeight="SemiBold" Foreground="#eef2f8"/>
+                    </Border>
+                    <Border x:Name="DialogHud" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="20,0,20,56" MaxWidth="560" MinWidth="300" Padding="16,11" Background="#eb121722" BorderBrush="#3f495c" BorderThickness="1" CornerRadius="6" Visibility="Collapsed" IsHitTestVisible="False">
+                        <StackPanel>
+                            <TextBlock x:Name="DialogSpeakerText" Text="SPEAKER" FontSize="11" FontWeight="Bold" Foreground="#60a5fa" Margin="0,0,0,3"/>
+                            <TextBlock x:Name="DialogBodyText" Text="" FontSize="13" Foreground="#eef2f8" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
                     <Border x:Name="PlayHud" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="14" Padding="14,9" Background="#d9182028" CornerRadius="5" Visibility="Collapsed" IsHitTestVisible="False">
-                        <TextBlock Text="MODO PRUEBA · WASD mover · Shift correr · Flechas o Clic Der. mirar · ESC volver" FontSize="12" FontWeight="SemiBold"/>
+                        <TextBlock Text="MODO PRUEBA · WASD mover · Shift correr · E interactuar · Flechas o Clic Der. mirar · ESC volver" FontSize="12" FontWeight="SemiBold"/>
                     </Border>
                     <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14" Padding="11,7" Background="#d9191d25" BorderBrush="#2e3543" BorderThickness="1" CornerRadius="5" IsHitTestVisible="False">
                         <StackPanel>
