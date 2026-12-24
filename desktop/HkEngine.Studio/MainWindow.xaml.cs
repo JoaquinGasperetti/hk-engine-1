@@ -388,7 +388,7 @@ public partial class MainWindow : Window
         };
     }
 
-    private void ExportProject_Click(object sender, RoutedEventArgs e)
+    private async void ExportProject_Click(object sender, RoutedEventArgs e)
     {
         if (_projectFile is null)
         {
@@ -405,6 +405,24 @@ public partial class MainWindow : Window
             CopyDirectory(sourceRoot, targetGame);
 
             var runtimeExe = FindRuntimeExecutable();
+            var runtimeCsproj = FindRuntimeCsproj();
+            if (runtimeCsproj is not null && IsRuntimeOutdated(runtimeExe, runtimeCsproj))
+            {
+                SetStatus("Compilando HkEngine.Runtime.exe automáticamente (solo tarda la primera vez)...");
+                LogInfo("Compilando HkEngine.Runtime.exe automáticamente...");
+                BottomTabs.SelectedIndex = 1;
+                var (ok, outPath, errText) = await BuildRuntimeAsync(runtimeCsproj);
+                if (ok && outPath is not null)
+                {
+                    runtimeExe = outPath;
+                    LogInfo("HkEngine.Runtime.exe compilado y listo.");
+                }
+                else
+                {
+                    LogWarn($"No se pudo compilar HkEngine.Runtime.exe automáticamente: {errText}");
+                }
+            }
+
             if (runtimeExe is not null)
             {
                 var runtimeDir = Path.GetDirectoryName(runtimeExe)!;
@@ -417,7 +435,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                LogWarn("Se exportó la carpeta 'game/', pero no se encontró HkEngine.Runtime.exe. Ejecutá desktop\\build-game.cmd para incluir el ejecutable.");
+                LogWarn("Se exportó la carpeta 'game/', pero no se encontró HkEngine.Runtime.exe ni el proyecto fuente para compilarlo.");
                 SetStatus($"Exportado (sin .exe) · {targetRoot}");
             }
         }
@@ -427,6 +445,71 @@ public partial class MainWindow : Window
         }
     }
 
+
+
+    private static string? FindRuntimeCsproj()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        var candidates = new[]
+        {
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "HkEngine.Runtime", "HkEngine.Runtime.csproj")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "..", "desktop", "HkEngine.Runtime", "HkEngine.Runtime.csproj")),
+            Path.GetFullPath(Path.Combine(baseDir, "HkEngine.Runtime", "HkEngine.Runtime.csproj"))
+        };
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    private static bool IsRuntimeOutdated(string? runtimeExe, string runtimeCsproj)
+    {
+        if (runtimeExe is null || !File.Exists(runtimeExe)) return true;
+        var exeTime = File.GetLastWriteTimeUtc(runtimeExe);
+        var desktopDir = Path.GetDirectoryName(Path.GetDirectoryName(runtimeCsproj))!;
+        foreach (var sub in new[] { "HkEngine.Core", "HkEngine.Runtime" })
+        {
+            var dir = Path.Combine(desktopDir, sub);
+            if (!Directory.Exists(dir)) continue;
+            foreach (var file in Directory.EnumerateFiles(dir, "*.*", SearchOption.AllDirectories))
+            {
+                if (file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}") ||
+                    file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")) continue;
+                var ext = Path.GetExtension(file);
+                if (ext is ".cs" or ".xaml" or ".csproj" && File.GetLastWriteTimeUtc(file) > exeTime)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static async Task<(bool Ok, string? ExePath, string Error)> BuildRuntimeAsync(string runtimeCsproj)
+    {
+        var desktopDir = Path.GetDirectoryName(Path.GetDirectoryName(runtimeCsproj))!;
+        var outDir = Path.Combine(desktopDir, "publish", "runtime");
+        var psi = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            Arguments = $"publish \"{runtimeCsproj}\" --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o \"{outDir}\"",
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        try
+        {
+            using var proc = Process.Start(psi);
+            if (proc is null) return (false, null, "No se pudo iniciar dotnet.");
+            var stdOut = await proc.StandardOutput.ReadToEndAsync();
+            var stdErr = await proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+            var exePath = Path.Combine(outDir, "HkEngine.Runtime.exe");
+            if (proc.ExitCode == 0 && File.Exists(exePath))
+                return (true, exePath, "");
+            return (false, null, string.IsNullOrWhiteSpace(stdErr) ? stdOut : stdErr);
+        }
+        catch (Exception ex)
+        {
+            return (false, null, ex.Message);
+        }
+    }
 
     private static string? FindRuntimeExecutable()
     {
@@ -1216,7 +1299,7 @@ public partial class MainWindow : Window
                 entity.RotationY = _gizmoRotation + moveDx * 0.8;
                 break;
             case 2:
-                entity.ModelScale = Math.Clamp(_gizmoScale * Math.Exp(-moveDy * 0.01), 0.05, 10);
+                entity.ModelScale = Math.Clamp(_gizmoScale * Math.Exp(-moveDy * 0.01), 0.0001, 1000);
                 break;
             default:
                 if (SceneViewport.Camera is WpfPerspectiveCamera camera && SceneViewport.ActualHeight > 0)
@@ -1286,7 +1369,7 @@ public partial class MainWindow : Window
         EntityModelY.Text = entity.ModelY.ToString("0.##", CultureInfo.InvariantCulture);
         EntityZ.Text = entity.Y.ToString("0.##", CultureInfo.InvariantCulture);
         EntityRotationY.Text = entity.RotationY.ToString("0.##", CultureInfo.InvariantCulture);
-        EntityScale.Text = entity.ModelScale.ToString("0.##", CultureInfo.InvariantCulture);
+        EntityScale.Text = entity.ModelScale.ToString("0.####", CultureInfo.InvariantCulture);
         _updatingInspector = false;
     }
 
@@ -1704,6 +1787,16 @@ public partial class MainWindow : Window
             EntityModelText.Text = entity.Model;
             RefreshAssets();
             RenderScene();
+            if ((_modelCache.TryGetValue(fullTarget, out var importedScene) || _entityOwnedScenes.TryGetValue(entity, out importedScene)) &&
+                TryComputeAutoScale(importedScene, 1.75, out var autoScale, out var rawHeight) &&
+                (rawHeight > 5.0 || rawHeight < 0.1))
+            {
+                entity.ModelScale = autoScale;
+                SyncSelectedEntityFields(entity);
+                if (_entityModels.TryGetValue(entity, out var loadedModel))
+                    loadedModel.Transform = EntityTransform(entity, loadedModel is SceneNodeGroupModel3D);
+                LogInfo($"Modelo importado en escala ({rawHeight:0.##} u) → auto-ajustado a escala {autoScale:0.####}");
+            }
             MarkDirty();
             SetStatus($"Modelo importado · {Path.GetFileName(target)}");
             LogInfo($"Modelo importado: {entity.Model}");
@@ -1860,7 +1953,7 @@ public partial class MainWindow : Window
         EntityModelY.Text = entity?.ModelY.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
         EntityZ.Text = entity?.Y.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
         EntityRotationY.Text = entity?.RotationY.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
-        EntityScale.Text = entity?.ModelScale.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
+        EntityScale.Text = entity?.ModelScale.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
         EntityDialog.Text = entity?.Dialog ?? "";
         EntityModelText.Text = string.IsNullOrWhiteSpace(entity?.Model) ? "Sin modelo (bloque)" : entity.Model;
         EntityKind.SelectedItem = EntityKind.Items.OfType<ComboBoxItem>().FirstOrDefault(item => string.Equals(item.Content?.ToString(), entity?.Kind, StringComparison.OrdinalIgnoreCase));
@@ -1899,12 +1992,90 @@ public partial class MainWindow : Window
         if (double.TryParse(EntityModelY.Text, CultureInfo.InvariantCulture, out var modelY)) entity.ModelY = modelY;
         if (double.TryParse(EntityZ.Text, CultureInfo.InvariantCulture, out var z)) entity.Y = z;
         if (double.TryParse(EntityRotationY.Text, CultureInfo.InvariantCulture, out var rotY)) entity.RotationY = rotY;
-        if (double.TryParse(EntityScale.Text, CultureInfo.InvariantCulture, out var scale)) entity.ModelScale = Math.Clamp(scale, 0.05, 10);
+        if (double.TryParse(EntityScale.Text, CultureInfo.InvariantCulture, out var scale)) entity.ModelScale = Math.Clamp(scale, 0.0001, 1000);
         if (_entityModels.TryGetValue(entity, out var model))
             model.Transform = EntityTransform(entity, model is SceneNodeGroupModel3D);
         UpdateGizmo();
         SceneViewport.InvalidateRender();
         MarkDirty();
+    }
+
+
+    private void ScaleDown10_Click(object sender, RoutedEventArgs e) => MultiplySelectedScale(0.1);
+    private void ScaleUp10_Click(object sender, RoutedEventArgs e) => MultiplySelectedScale(10.0);
+
+    private void MultiplySelectedScale(double factor)
+    {
+        if (EntityList.SelectedItem is not EntityDocument entity) return;
+        RecordUndoSnapshot();
+        entity.ModelScale = Math.Clamp(entity.ModelScale * factor, 0.0001, 1000);
+        SyncSelectedEntityFields(entity);
+        if (_entityModels.TryGetValue(entity, out var model))
+            model.Transform = EntityTransform(entity, model is SceneNodeGroupModel3D);
+        UpdateGizmo();
+        SceneViewport.InvalidateRender();
+        MarkDirty();
+    }
+
+    private void AutoScaleModel_Click(object sender, RoutedEventArgs e)
+    {
+        if (EntityList.SelectedItem is not EntityDocument entity) return;
+        if (string.IsNullOrWhiteSpace(entity.Model) || _projectFile is null)
+        {
+            SetStatus("La entidad no tiene un modelo 3D importado para ajustar.");
+            return;
+        }
+        var root = Path.GetDirectoryName(_projectFile)!;
+        var path = Path.GetFullPath(Path.Combine(root, entity.Model.Replace('/', Path.DirectorySeparatorChar)));
+        if (!_modelCache.TryGetValue(path, out var scene) && !_entityOwnedScenes.TryGetValue(entity, out scene))
+        {
+            SetStatus("El modelo todavía no está cargado en caché.");
+            return;
+        }
+        if (TryComputeAutoScale(scene, 1.75, out var autoScale, out var rawHeight))
+        {
+            RecordUndoSnapshot();
+            entity.ModelScale = autoScale;
+            SyncSelectedEntityFields(entity);
+            if (_entityModels.TryGetValue(entity, out var model))
+                model.Transform = EntityTransform(entity, model is SceneNodeGroupModel3D);
+            UpdateGizmo();
+            SceneViewport.InvalidateRender();
+            MarkDirty();
+            LogInfo($"Auto-escala aplicada a '{entity.Label}': alto original {rawHeight:0.##} → escala {autoScale:0.####}");
+        }
+        else
+        {
+            SetStatus("No se pudo calcular la altura del modelo.");
+        }
+    }
+
+    private static bool TryComputeAutoScale(HelixToolkitScene scene, double targetHeightMeters, out double scale, out double rawHeight)
+    {
+        scale = 1.0;
+        rawHeight = 0;
+        if (scene.Root is null) return false;
+        var minY = float.MaxValue;
+        var maxY = float.MinValue;
+        var stack = new Stack<HelixToolkit.SharpDX.Model.Scene.SceneNode>();
+        stack.Push(scene.Root);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (node.HasBound)
+            {
+                var b = node.BoundsWithTransform;
+                if (b.Minimum.Y < minY) minY = b.Minimum.Y;
+                if (b.Maximum.Y > maxY) maxY = b.Maximum.Y;
+            }
+            if (node.Items is not null)
+                foreach (var child in node.Items) stack.Push(child);
+        }
+        if (maxY <= minY || float.IsInfinity(minY) || float.IsInfinity(maxY)) return false;
+        rawHeight = maxY - minY;
+        if (rawHeight < 0.0001) return false;
+        scale = Math.Clamp(targetHeightMeters / rawHeight, 0.0001, 1000);
+        return true;
     }
 
     private void FocusSelectedOrScene()

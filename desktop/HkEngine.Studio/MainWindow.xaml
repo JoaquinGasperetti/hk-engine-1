@@ -215,7 +215,15 @@
 
                             <UniformGrid Columns="2" Margin="0,0,0,6">
                                 <StackPanel Margin="0,0,4,0"><TextBlock Text="Rotación Y (°)" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="EntityRotationY" LostFocus="EntityPosition_Changed"/></StackPanel>
-                                <StackPanel Margin="4,0,0,0"><TextBlock Text="Escala" FontSize="10" Foreground="#93a0b4"/><TextBox x:Name="EntityScale" LostFocus="EntityPosition_Changed"/></StackPanel>
+                                <StackPanel Margin="4,0,0,0">
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Content="Auto" ToolTip="Ajustar escala automáticamente a ~1.7 m de alto" Padding="4,0" Margin="2,0,0,0" FontSize="9" Click="AutoScaleModel_Click"/>
+                                        <Button DockPanel.Dock="Right" Content="÷10" ToolTip="Dividir escala por 10 (modelos en cm/mm)" Padding="4,0" Margin="2,0,0,0" FontSize="9" Click="ScaleDown10_Click"/>
+                                        <Button DockPanel.Dock="Right" Content="×10" ToolTip="Multiplicar escala por 10" Padding="4,0" Margin="2,0,0,0" FontSize="9" Click="ScaleUp10_Click"/>
+                                        <TextBlock Text="Escala" FontSize="10" Foreground="#93a0b4" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                    <TextBox x:Name="EntityScale" LostFocus="EntityPosition_Changed"/>
+                                </StackPanel>
                             </UniformGrid>
 
                             <TextBlock Text="Modelo 3D" Foreground="#93a0b4" FontSize="10"/>

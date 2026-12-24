@@ -3,7 +3,7 @@ namespace HkEngine.Core;
 public static class SceneMetrics
 {
     public const double TileSize = 2.0;
-    public const double WallHeight = 2.6;
+    public const double WallHeight = 3.4;
     public const double FloorThickness = 0.16;
     public const double PlayerEyeHeight = 1.55;
     public const double DefaultPlayerRadius = 0.25;
