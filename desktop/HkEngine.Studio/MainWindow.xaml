@@ -88,7 +88,7 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="5"/>
-                    <RowDefinition Height="185"/>
+                    <RowDefinition Height="215"/>
                 </Grid.RowDefinitions>
 
                 <Grid Grid.Row="0" Background="#0d1015">
@@ -161,15 +161,51 @@
 
                 <Border Grid.Row="2" Background="#151820">
                     <TabControl x:Name="BottomTabs">
-                        <TabItem Header="Activos">
-                            <DockPanel Margin="8,6">
-                                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
-                                    <Button Content="Refrescar" Padding="9,3" Margin="0,0,6,0" Click="RefreshAssets_Click"/>
-                                    <Button Content="Asignar a entidad" Padding="9,3" Margin="0,0,6,0" Click="AssignAsset_Click"/>
-                                    <Button Content="Importar nuevo…" Padding="9,3" Click="ImportModel_Click"/>
-                                    <TextBlock Text="Doble clic: modelo 3D → entidad · textura → Albedo de superficie." VerticalAlignment="Center" Margin="12,0,0,0" FontSize="11" Foreground="#8895a9"/>
-                                </StackPanel>
-                                <ListBox x:Name="AssetList" MouseDoubleClick="AssetList_MouseDoubleClick"/>
+                        <TabItem Header="Content Browser">
+                            <DockPanel Margin="6,5">
+                                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <Button Content="+ Carpeta" Padding="7,3" Margin="0,0,4,0" FontSize="11" Click="NewFolder_Click"/>
+                                        <Button Content="+ Prefab" ToolTip="Guardar entidad seleccionada (o nueva plantilla) como objeto .hkobj reutilizable" Padding="7,3" Margin="0,0,4,0" FontSize="11" Click="NewPrefab_Click"/>
+                                        <Button Content="+ Script C#" ToolTip="Crear un nuevo script C# (HkScript) en la carpeta actual" Padding="7,3" Margin="0,0,4,0" FontSize="11" Click="NewScript_Click"/>
+                                        <Button Content="Importar…" ToolTip="Copiar modelo, textura o audio a la carpeta actual" Padding="7,3" Margin="0,0,4,0" FontSize="11" Click="ImportToCurrentFolder_Click"/>
+                                        <Button Content="Colocar / Asignar" Padding="7,3" Margin="0,0,4,0" FontSize="11" Click="AssignAsset_Click"/>
+                                        <Button Content="Eliminar" Padding="7,3" Margin="0,0,4,0" FontSize="11" Click="DeleteContentItem_Click"/>
+                                        <Button Content="Refrescar" Padding="7,3" FontSize="11" Click="RefreshAssets_Click"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="ContentPathText" Text="Content" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="12" Foreground="#cbd5e1" Margin="4,0,8,0" TextTrimming="CharacterEllipsis"/>
+                                </DockPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="195"/>
+                                        <ColumnDefinition Width="5"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TreeView x:Name="ContentTree" Grid.Column="0" Background="#101319" BorderBrush="#262c38" BorderThickness="1" SelectedItemChanged="ContentTree_SelectedItemChanged"/>
+                                    <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="Transparent"/>
+                                    <ListBox x:Name="AssetList" Grid.Column="2" Background="#101319" BorderBrush="#262c38" BorderThickness="1"
+                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                             MouseDoubleClick="AssetList_MouseDoubleClick">
+                                        <ListBox.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel IsItemsHost="True"/>
+                                            </ItemsPanelTemplate>
+                                        </ListBox.ItemsPanel>
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Width="116" Margin="4" Padding="6,7" Background="#181d26" BorderBrush="#2c3442" BorderThickness="1" CornerRadius="5">
+                                                    <StackPanel HorizontalAlignment="Center">
+                                                        <Border Width="42" Height="34" CornerRadius="5" Background="{Binding BadgeBrush}" HorizontalAlignment="Center" Margin="0,0,0,5">
+                                                            <TextBlock Text="{Binding TypeBadge}" FontSize="11" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Border>
+                                                        <TextBlock Text="{Binding DisplayName}" FontSize="10" Foreground="#e2e8f0" TextAlignment="Center" TextWrapping="Wrap" MaxHeight="28" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding Subtitle}" FontSize="9" Foreground="#7e8ca1" TextAlignment="Center" Margin="0,1,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                </Grid>
                             </DockPanel>
                         </TabItem>
                         <TabItem Header="Consola">
@@ -237,6 +273,12 @@
 
                             <TextBlock Text="Diálogo / Nota" Foreground="#93a0b4" FontSize="10"/>
                             <TextBox x:Name="EntityDialog" Margin="0,3,0,6" TextChanged="EntityProperty_Changed"/>
+
+                            <TextBlock Text="Script C# (HkScript)" Foreground="#93a0b4" FontSize="10" ToolTip="Script estilo Unity (OnStart / OnUpdate / OnInteract)"/>
+                            <DockPanel Margin="0,2,0,6">
+                                <Button DockPanel.Dock="Right" Content="Editar" ToolTip="Abrir script en tu editor" Padding="7,2" Margin="4,0,0,0" FontSize="10" Click="EditEntityScript_Click"/>
+                                <ComboBox x:Name="EntityScriptBox" SelectionChanged="EntityProperty_Changed"/>
+                            </DockPanel>
 
                             <TextBlock Text="Portal (mapa destino)" Foreground="#93a0b4" FontSize="10" ToolTip="Al interactuar con [E] carga este mapa"/>
                             <ComboBox x:Name="EntityTargetMapBox" Margin="0,2,0,6" SelectionChanged="EntityProperty_Changed"/>

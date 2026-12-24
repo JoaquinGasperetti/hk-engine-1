@@ -99,6 +99,7 @@ public sealed class EntityDocument
     public string? TargetMap { get; set; }
     public double PatrolDistance { get; set; }
     public double PatrolSpeed { get; set; } = 1.5;
+    public string? Script { get; set; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 
     public EntityDocument Clone() => new()
@@ -115,10 +116,17 @@ public sealed class EntityDocument
         TargetMap = TargetMap,
         PatrolDistance = PatrolDistance,
         PatrolSpeed = PatrolSpeed,
+        Script = Script,
         Extra = Extra is null ? null : new Dictionary<string, JsonElement>(Extra)
     };
 
     public override string ToString() => $"{Kind} · {Label}";
+}
+
+public sealed class PrefabDocument
+{
+    public string Name { get; set; } = "Nuevo Prefab";
+    public EntityDocument Entity { get; set; } = new();
 }
 
 public static class ProjectFiles
@@ -184,4 +192,11 @@ public static class ProjectFiles
         NormalizeMap(map);
         return map;
     }
+
+    public static PrefabDocument LoadPrefab(string file) =>
+        JsonSerializer.Deserialize<PrefabDocument>(File.ReadAllText(file), Options)
+        ?? throw new InvalidDataException("Prefab JSON is empty.");
+
+    public static void SavePrefab(string file, PrefabDocument prefab) =>
+        File.WriteAllText(file, JsonSerializer.Serialize(prefab, Options) + Environment.NewLine);
 }

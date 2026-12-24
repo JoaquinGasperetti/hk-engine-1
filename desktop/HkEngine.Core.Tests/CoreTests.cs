@@ -170,4 +170,37 @@ public sealed class CoreTests
         Assert.Equal(6.0, roundtrip.Atmosphere.FogStart);
         Assert.Equal(28.0, roundtrip.Atmosphere.FogEnd);
     }
+
+    [Fact]
+    public void Prefab_RoundTripPreservesEntityAndScript()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), $"hk_prefab_{Guid.NewGuid():N}.hkobj");
+        try
+        {
+            var prefab = new PrefabDocument
+            {
+                Name = "Torreta",
+                Entity = new EntityDocument { Kind = "enemy", Label = "Torreta", Script = "scripts/Torreta.cs", PatrolDistance = 3.0, PatrolSpeed = 2.2 }
+            };
+            ProjectFiles.SavePrefab(tmp, prefab);
+            var loaded = ProjectFiles.LoadPrefab(tmp);
+            Assert.Equal("Torreta", loaded.Name);
+            Assert.Equal("scripts/Torreta.cs", loaded.Entity.Script);
+            Assert.Equal(2.2, loaded.Entity.PatrolSpeed);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public void ScriptTemplate_GeneratesValidClass()
+    {
+        var code = ScriptTemplate.CreateDefault("Mi Puerta 2!");
+        Assert.Contains("public class MiPuerta2 : HkScript", code);
+        Assert.Contains("OnStart", code);
+        Assert.Contains("OnUpdate", code);
+        Assert.Contains("OnInteract", code);
+    }
 }

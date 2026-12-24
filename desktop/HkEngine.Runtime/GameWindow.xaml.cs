@@ -36,6 +36,7 @@ public partial class GameWindow : Window
     private ProjectDocument? _project;
     private MapDocument? _map;
     private PlaySession? _session;
+    private ScriptHost? _scriptHost;
     private long _lastTimestamp;
     private bool _paused;
     private bool _mouseLook;
@@ -53,6 +54,7 @@ public partial class GameWindow : Window
         Closed += (_, _) =>
         {
             _timer.Stop();
+            _scriptHost?.Dispose();
             _audio.Dispose();
             DisposeResources();
             _effectsManager.Dispose();
@@ -157,6 +159,8 @@ public partial class GameWindow : Window
         PromptHud.Visibility = Visibility.Collapsed;
 
         DisposeResources();
+        _scriptHost?.Dispose();
+        _scriptHost = null;
         BuildScene();
         _session = new PlaySession(_map);
         UpdateHud();
@@ -164,6 +168,9 @@ public partial class GameWindow : Window
 
         var root = _projectFile is null ? null : Path.GetDirectoryName(_projectFile);
         _audio.PlayLoop(root, _map.AmbientAudio);
+        var scriptResult = ScriptCompiler.CompileForMap(root, _map, _session, _ => { });
+        _scriptHost = scriptResult.Host;
+        _scriptHost?.StartAll(_ => { });
 
         _clock.Restart();
         _lastTimestamp = _clock.ElapsedTicks;
@@ -363,6 +370,32 @@ public partial class GameWindow : Window
         }
 
         _session.Update(dt);
+        _scriptHost?.UpdateAll(dt, _ => { });
+        var pendingMap = _scriptHost?.DrainPendingMap();
+        if (!string.IsNullOrWhiteSpace(pendingMap))
+        {
+            LoadMapFromName(pendingMap);
+            return;
+        }
+        if (_map is not null)
+        {
+            foreach (var entity in _map.Entities)
+            {
+                if (!_entityModels.TryGetValue(entity, out var model)) continue;
+                if (_session.IsDestroyed(entity))
+                {
+                    model.Visibility = Visibility.Collapsed;
+                    continue;
+                }
+                if (_session.HasRuntimeTransformOverride(entity))
+                {
+                    var pos = _session.GetEntityPosition(entity);
+                    var imported = _entityImported.GetValueOrDefault(entity, false);
+                    model.Transform = SceneRenderer.BuildEntityTransform(
+                        entity, imported, pos.X, pos.Z, _session.GetEntityHeight(entity), _session.GetEntityRotationY(entity));
+                }
+            }
+        }
 
         // Update patrolling enemy transforms visually
         foreach (var (enemy, state) in _session.Enemies)
@@ -434,6 +467,15 @@ public partial class GameWindow : Window
 
         if (e.Key == Key.E && !e.IsRepeat && _session is not null && !_session.IsPlayerCaught)
         {
+            if (_session.NearbyEntity is not null && _scriptHost?.TryInteract(_session.NearbyEntity, _ => { }) == true)
+            {
+                var nextMap = _scriptHost.DrainPendingMap();
+                if (!string.IsNullOrWhiteSpace(nextMap)) { LoadMapFromName(nextMap); e.Handled = true; return; }
+                UpdateHud();
+                GameViewport.InvalidateRender();
+                e.Handled = true;
+                return;
+            }
             var result = _session.TryInteract();
             if (!string.IsNullOrWhiteSpace(result.NextMap))
             {

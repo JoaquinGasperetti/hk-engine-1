@@ -41,6 +41,9 @@ public partial class MainWindow : Window
     private bool _dirty;
     private bool _restoringMapSelection;
     private PlaySession? _playSession;
+    private ScriptHost? _scriptHost;
+    private string? _currentContentFolder;
+    private bool _buildingContentTree;
     private readonly HashSet<Key> _pressedKeys = [];
     private readonly HashSet<Key> _editorKeys = [];
     private readonly DispatcherTimer _gameTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
@@ -118,6 +121,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             CompositionTarget.Rendering -= OnCompositionRendering;
+            _scriptHost?.Dispose();
             _audio.Dispose();
             DisposeSceneResources();
             _effectsManager.Dispose();
@@ -886,6 +890,7 @@ public partial class MainWindow : Window
             UpdateGizmo();
             var projectRoot = _projectFile is null ? null : Path.GetDirectoryName(_projectFile);
             _audio.PlayLoop(projectRoot, _map.AmbientAudio);
+            StartPlayScripts(projectRoot);
             UpdatePlayHud();
             SetStatus("Modo prueba · WASD mover · Shift correr · E interactuar · Flechas o clic der. mirar · ESC volver");
             LogInfo("Modo prueba iniciado.");
@@ -894,6 +899,8 @@ public partial class MainWindow : Window
         else
         {
             _gameTimer.Stop();
+            _scriptHost?.Dispose();
+            _scriptHost = null;
             _audio.Stop();
             _pressedKeys.Clear();
             _playSession = null;
@@ -986,9 +993,78 @@ public partial class MainWindow : Window
         _editorKeys.Remove(e.Key);
     }
 
+    private void StartPlayScripts(string? projectRoot)
+    {
+        _scriptHost?.Dispose();
+        _scriptHost = null;
+        if (_map is null || _playSession is null) return;
+        var compile = ScriptCompiler.CompileForMap(projectRoot, _map, _playSession, LogInfo);
+        foreach (var err in compile.Errors)
+            LogError($"[SCRIPT] {err}");
+        if (compile.Host is not null && compile.Host.Count > 0)
+        {
+            _scriptHost = compile.Host;
+            _scriptHost.StartAll(LogError);
+            LogInfo($"[SCRIPT] {compile.Host.Count} script(s) activos.");
+        }
+        else if (compile.Errors.Count > 0)
+        {
+            BottomTabs.SelectedIndex = 1; // Mostrar Consola si hay errores
+        }
+    }
+
+    private void LoadPlayPortalMap(string mapName)
+    {
+        if (_projectFile is null) return;
+        var clean = mapName.Trim();
+        if (clean.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            clean = clean[..^5];
+        var root = Path.GetDirectoryName(_projectFile)!;
+        var targetPath = Path.Combine(root, "maps", clean + ".json");
+        if (!File.Exists(targetPath))
+        {
+            _playSession?.ShowDialog("PORTAL", $"No se encontró maps/{clean}.json.", 3.5);
+            return;
+        }
+        if (_editorMapBackup is null)
+        {
+            _editorMapBackup = _map;
+            _editorMapFileBackup = _activeMapFile;
+        }
+        try
+        {
+            var nextMap = ProjectFiles.LoadMap(targetPath);
+            _map = nextMap;
+            _playSession = new PlaySession(nextMap);
+            ViewportSceneName.Text = $"{nextMap.Name} (portal)";
+            RenderScene();
+            _audio.PlayLoop(root, nextMap.AmbientAudio);
+            StartPlayScripts(root);
+            UpdatePlayHud();
+            UpdateGameCamera();
+            LogInfo($"[PLAY] Mapa cargado: {nextMap.Name}");
+        }
+        catch (Exception ex)
+        {
+            _playSession?.ShowDialog("ERROR", $"No se pudo abrir '{clean}': {ex.Message}", 4.0);
+        }
+    }
+
     private void HandlePlayInteract()
     {
         if (_playSession is null) return;
+        if (_playSession.NearbyEntity is not null && _scriptHost?.TryInteract(_playSession.NearbyEntity, LogError) == true)
+        {
+            var scriptNextMap = _scriptHost.DrainPendingMap();
+            if (!string.IsNullOrWhiteSpace(scriptNextMap))
+            {
+                LoadPlayPortalMap(scriptNextMap);
+                return;
+            }
+            UpdatePlayHud();
+            SceneViewport.InvalidateRender();
+            return;
+        }
         var result = _playSession.TryInteract();
         if (!result.Handled) return;
 
@@ -1104,10 +1180,34 @@ public partial class MainWindow : Window
             }
         }
         _playSession.Update(dt);
-        foreach (var (enemy, state) in _playSession.Enemies)
+        _scriptHost?.UpdateAll(dt, LogError);
+        var pendingScriptMap = _scriptHost?.DrainPendingMap();
+        if (!string.IsNullOrWhiteSpace(pendingScriptMap))
         {
-            if (state.PatrolDistance > 0.05 && _entityModels.TryGetValue(enemy, out var model))
-                model.Transform = SceneRenderer.BuildEntityTransform(enemy, model is SceneNodeGroupModel3D, state.X, state.Z);
+            LoadPlayPortalMap(pendingScriptMap);
+            return;
+        }
+        foreach (var entity in _map.Entities)
+        {
+            if (!_entityModels.TryGetValue(entity, out var model)) continue;
+            if (_playSession.IsDestroyed(entity))
+            {
+                model.Visibility = Visibility.Collapsed;
+                continue;
+            }
+            var hasOverride = _playSession.HasRuntimeTransformOverride(entity);
+            var isPatrolling = _playSession.Enemies.TryGetValue(entity, out var st) && st.PatrolDistance > 0.05;
+            if (hasOverride || isPatrolling)
+            {
+                var pos = _playSession.GetEntityPosition(entity);
+                model.Transform = SceneRenderer.BuildEntityTransform(
+                    entity,
+                    model is SceneNodeGroupModel3D,
+                    pos.X,
+                    pos.Z,
+                    _playSession.GetEntityHeight(entity),
+                    _playSession.GetEntityRotationY(entity));
+            }
         }
         UpdatePlayHud();
         UpdateGameCamera();
@@ -2000,20 +2100,283 @@ public partial class MainWindow : Window
 
     private void RefreshAssets()
     {
+        if (_projectFile is null)
+        {
+            ContentTree.Items.Clear();
+            AssetList.Items.Clear();
+            ContentPathText.Text = "Content";
+            return;
+        }
+        var projectRoot = Path.GetDirectoryName(_projectFile)!;
+        foreach (var std in new[] { "assets", "prefabs", "scripts", "maps" })
+            Directory.CreateDirectory(Path.Combine(projectRoot, std));
+
+        if (string.IsNullOrWhiteSpace(_currentContentFolder) || !Directory.Exists(_currentContentFolder))
+            _currentContentFolder = projectRoot;
+
+        _buildingContentTree = true;
+        try
+        {
+            ContentTree.Items.Clear();
+            var rootNode = BuildFolderTreeItem(projectRoot, "Content");
+            rootNode.IsExpanded = true;
+            ContentTree.Items.Add(rootNode);
+        }
+        finally { _buildingContentTree = false; }
+
+        PopulateContentFolder(_currentContentFolder);
+        RefreshScriptChoices();
+    }
+
+    private TreeViewItem BuildFolderTreeItem(string fullPath, string label)
+    {
+        var item = new TreeViewItem
+        {
+            Header = label,
+            Tag = fullPath,
+            Foreground = new SolidColorBrush(MediaColor.FromRgb(226, 232, 240)),
+            IsExpanded = string.Equals(fullPath, _currentContentFolder, StringComparison.OrdinalIgnoreCase)
+        };
+        if (string.Equals(fullPath, _currentContentFolder, StringComparison.OrdinalIgnoreCase))
+            item.IsSelected = true;
+
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(fullPath).OrderBy(Path.GetFileName))
+            {
+                var name = Path.GetFileName(dir);
+                if (name.StartsWith('.') || name is "bin" or "obj") continue;
+                item.Items.Add(BuildFolderTreeItem(dir, name));
+            }
+        }
+        catch { /* ignore unreadable dirs */ }
+        return item;
+    }
+
+    private void ContentTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        if (_buildingContentTree) return;
+        if (ContentTree.SelectedItem is TreeViewItem node && node.Tag is string folder && Directory.Exists(folder))
+        {
+            _currentContentFolder = folder;
+            PopulateContentFolder(folder);
+        }
+    }
+
+    private void PopulateContentFolder(string folder)
+    {
         AssetList.Items.Clear();
+        if (_projectFile is null || !Directory.Exists(folder)) return;
+        var projectRoot = Path.GetDirectoryName(_projectFile)!;
+        var relFolder = Path.GetRelativePath(projectRoot, folder).Replace('\\', '/');
+        ContentPathText.Text = relFolder == "." ? "Content" : $"Content / {relFolder.Replace("/", " / ")}";
+
+        foreach (var dir in Directory.EnumerateDirectories(folder).OrderBy(Path.GetFileName))
+        {
+            var name = Path.GetFileName(dir);
+            if (name.StartsWith('.') || name is "bin" or "obj") continue;
+            var rel = Path.GetRelativePath(projectRoot, dir).Replace('\\', '/');
+            AssetList.Items.Add(new AssetEntry(rel, dir, name, "DIR", "Carpeta", "#334155", IsFolder: true));
+        }
+
+        foreach (var file in Directory.EnumerateFiles(folder).OrderBy(Path.GetFileName))
+        {
+            var ext = Path.GetExtension(file).ToLowerInvariant();
+            if (Path.GetFileName(file).Equals("project.json", StringComparison.OrdinalIgnoreCase)) continue;
+            var rel = Path.GetRelativePath(projectRoot, file).Replace('\\', '/');
+            var name = Path.GetFileNameWithoutExtension(file);
+            var kb = new FileInfo(file).Length / 1024.0;
+            var (badge, sub, color) = ext switch
+            {
+                ".hkobj" => ("PRE", "Prefab", "#7C3AED"),
+                ".cs" => ("C#", "Script", "#0284C7"),
+                ".fbx" or ".obj" or ".gltf" or ".glb" => ("3D", $"{kb:0.#} KB", "#2563EB"),
+                ".png" or ".jpg" or ".jpeg" or ".bmp" or ".tga" => ("TEX", $"{kb:0.#} KB", "#059669"),
+                ".wav" or ".mp3" or ".wma" => ("SFX", $"{kb:0.#} KB", "#D97706"),
+                ".json" => ("MAP", "Mapa", "#4F46E5"),
+                _ => (ext.TrimStart('.').ToUpperInvariant(), $"{kb:0.#} KB", "#475569")
+            };
+            if (string.IsNullOrWhiteSpace(badge)) badge = "FILE";
+            AssetList.Items.Add(new AssetEntry(rel, file, name, badge, sub, color, IsFolder: false));
+        }
+    }
+
+    private void RefreshScriptChoices()
+    {
         if (_projectFile is null) return;
         var projectRoot = Path.GetDirectoryName(_projectFile)!;
-        var assetsDir = Path.Combine(projectRoot, "assets");
-        if (!Directory.Exists(assetsDir)) return;
-
-        foreach (var file in Directory.EnumerateFiles(assetsDir, "*.*", SearchOption.AllDirectories).OrderBy(f => f))
+        var previous = _updatingInspector;
+        _updatingInspector = true;
+        try
         {
-            var ext = Path.GetExtension(file);
-            if (!AssetExtensions.Contains(ext)) continue;
-            var rel = Path.GetRelativePath(projectRoot, file).Replace('\\', '/');
-            var kb = new FileInfo(file).Length / 1024.0;
-            AssetList.Items.Add(new AssetEntry(rel, ext, kb));
+            var current = (EntityList.SelectedItem as EntityDocument)?.Script;
+            EntityScriptBox.Items.Clear();
+            EntityScriptBox.Items.Add("(ninguno)");
+            foreach (var file in Directory.EnumerateFiles(projectRoot, "*.cs", SearchOption.AllDirectories).OrderBy(f => f))
+            {
+                var rel = Path.GetRelativePath(projectRoot, file).Replace('\\', '/');
+                EntityScriptBox.Items.Add(rel);
+            }
+            SelectScriptItem(current);
         }
+        finally { _updatingInspector = previous; }
+    }
+
+    private void SelectScriptItem(string? scriptPath)
+    {
+        if (string.IsNullOrWhiteSpace(scriptPath))
+        {
+            EntityScriptBox.SelectedIndex = 0;
+            return;
+        }
+        var norm = scriptPath.Replace('\\', '/').Trim();
+        var match = EntityScriptBox.Items.OfType<string>()
+            .FirstOrDefault(s => string.Equals(s, norm, StringComparison.OrdinalIgnoreCase));
+        if (match is not null) EntityScriptBox.SelectedItem = match;
+        else EntityScriptBox.SelectedIndex = 0;
+    }
+
+    private void EditEntityScript_Click(object sender, RoutedEventArgs e)
+    {
+        if (_projectFile is null || EntityList.SelectedItem is not EntityDocument entity || string.IsNullOrWhiteSpace(entity.Script))
+        {
+            SetStatus("Asigná un script C# a la entidad antes de editarlo.");
+            return;
+        }
+        var full = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(_projectFile)!, entity.Script.Replace('/', Path.DirectorySeparatorChar)));
+        OpenExternalFile(full);
+    }
+
+    private void OpenExternalFile(string fullPath)
+    {
+        if (!File.Exists(fullPath)) { SetStatus("El archivo no existe."); return; }
+        try { Process.Start(new ProcessStartInfo(fullPath) { UseShellExecute = true }); }
+        catch (Exception ex) { LogError($"No se pudo abrir '{Path.GetFileName(fullPath)}': {ex.Message}"); }
+    }
+
+    private void NewFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (_projectFile is null) return;
+        var baseDir = _currentContentFolder ?? Path.GetDirectoryName(_projectFile)!;
+        var dlg = new InputDialog("Nueva carpeta", "Nombre de la carpeta:", "NuevaCarpeta") { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            var dest = Path.Combine(baseDir, dlg.Value);
+            Directory.CreateDirectory(dest);
+            _currentContentFolder = dest;
+            RefreshAssets();
+            LogInfo($"Carpeta creada: {dlg.Value}");
+        }
+        catch (Exception ex) { ShowError("No se pudo crear la carpeta", ex); }
+    }
+
+    private void NewPrefab_Click(object sender, RoutedEventArgs e)
+    {
+        if (_projectFile is null) return;
+        var projectRoot = Path.GetDirectoryName(_projectFile)!;
+        var baseDir = _currentContentFolder ?? Path.Combine(projectRoot, "prefabs");
+        if (string.Equals(baseDir, projectRoot, StringComparison.OrdinalIgnoreCase))
+            baseDir = Path.Combine(projectRoot, "prefabs");
+        Directory.CreateDirectory(baseDir);
+
+        var sourceEntity = EntityList.SelectedItem as EntityDocument;
+        var defaultName = sourceEntity is null ? "NuevoObjeto" : ScriptTemplate.SanitizeClassName(sourceEntity.Label);
+        var prompt = sourceEntity is null
+            ? "Nombre del objeto/prefab (.hkobj) a crear en esta carpeta:"
+            : $"Guardar '{sourceEntity.Label}' como objeto/prefab reutilizable (.hkobj):";
+        var dlg = new InputDialog("Nuevo Prefab", prompt, defaultName) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            var clean = dlg.Value.EndsWith(".hkobj", StringComparison.OrdinalIgnoreCase) ? dlg.Value : dlg.Value + ".hkobj";
+            var dest = Path.Combine(baseDir, clean);
+            var templateEntity = sourceEntity is null
+                ? new EntityDocument { Kind = "prop", Label = Path.GetFileNameWithoutExtension(clean) }
+                : new EntityDocument
+                {
+                    Kind = sourceEntity.Kind,
+                    Label = sourceEntity.Label,
+                    Dialog = sourceEntity.Dialog,
+                    Model = sourceEntity.Model,
+                    ModelY = sourceEntity.ModelY,
+                    ModelScale = sourceEntity.ModelScale,
+                    RotationY = sourceEntity.RotationY,
+                    TargetMap = sourceEntity.TargetMap,
+                    PatrolDistance = sourceEntity.PatrolDistance,
+                    PatrolSpeed = sourceEntity.PatrolSpeed,
+                    Script = sourceEntity.Script
+                };
+            ProjectFiles.SavePrefab(dest, new PrefabDocument { Name = Path.GetFileNameWithoutExtension(clean), Entity = templateEntity });
+            _currentContentFolder = baseDir;
+            RefreshAssets();
+            LogInfo($"Prefab creado: {clean}");
+        }
+        catch (Exception ex) { ShowError("No se pudo crear el prefab", ex); }
+    }
+
+    private void NewScript_Click(object sender, RoutedEventArgs e)
+    {
+        if (_projectFile is null) return;
+        var projectRoot = Path.GetDirectoryName(_projectFile)!;
+        var baseDir = _currentContentFolder ?? Path.Combine(projectRoot, "scripts");
+        if (string.Equals(baseDir, projectRoot, StringComparison.OrdinalIgnoreCase))
+            baseDir = Path.Combine(projectRoot, "scripts");
+        Directory.CreateDirectory(baseDir);
+
+        var dlg = new InputDialog("Nuevo Script C#", "Nombre de la clase / archivo (.cs):", "MiScript") { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            var rawName = dlg.Value.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ? dlg.Value[..^3] : dlg.Value;
+            var className = ScriptTemplate.SanitizeClassName(rawName);
+            var dest = Path.Combine(baseDir, className + ".cs");
+            File.WriteAllText(dest, ScriptTemplate.CreateDefault(className));
+            _currentContentFolder = baseDir;
+            RefreshAssets();
+            LogInfo($"Script C# creado: {className}.cs");
+            OpenExternalFile(dest);
+        }
+        catch (Exception ex) { ShowError("No se pudo crear el script", ex); }
+    }
+
+    private void ImportToCurrentFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (_projectFile is null) { SetStatus("Abrí un proyecto antes de importar archivos."); return; }
+        var projectRoot = Path.GetDirectoryName(_projectFile)!;
+        var targetDir = _currentContentFolder ?? Path.Combine(projectRoot, "assets");
+        var dialog = new OpenFileDialog
+        {
+            Filter = "Recursos compatibles|*.fbx;*.obj;*.gltf;*.glb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.wav;*.mp3;*.wma;*.cs;*.hkobj|Todos los archivos|*.*",
+            Title = "Importar recurso al Content Browser"
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        try
+        {
+            var dest = Path.Combine(targetDir, Path.GetFileName(dialog.FileName));
+            if (!string.Equals(Path.GetFullPath(dialog.FileName), Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase))
+                File.Copy(dialog.FileName, dest, true);
+            RefreshAssets();
+            LogInfo($"Importado: {Path.GetFileName(dest)}");
+        }
+        catch (Exception ex) { ShowError("No se pudo importar el recurso", ex); }
+    }
+
+    private void DeleteContentItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (AssetList.SelectedItem is not AssetEntry asset) return;
+        var confirm = MessageBox.Show(this, $"¿Eliminar '{asset.DisplayName}' del disco?", "Content Browser", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes) return;
+        try
+        {
+            if (asset.IsFolder) Directory.Delete(asset.FullPath, recursive: true);
+            else File.Delete(asset.FullPath);
+            RefreshAssets();
+            LogInfo($"Eliminado: {asset.DisplayName}");
+        }
+        catch (Exception ex) { ShowError("No se pudo eliminar el elemento", ex); }
     }
 
     private void AssignAsset_Click(object sender, RoutedEventArgs e) => AssignSelectedAsset();
@@ -2023,7 +2386,48 @@ public partial class MainWindow : Window
     private void AssignSelectedAsset()
     {
         if (AssetList.SelectedItem is not AssetEntry asset) return;
-        if (ImageExtensions.Contains(asset.Extension))
+        if (asset.IsFolder)
+        {
+            _currentContentFolder = asset.FullPath;
+            PopulateContentFolder(asset.FullPath);
+            return;
+        }
+        var ext = Path.GetExtension(asset.FullPath).ToLowerInvariant();
+        if (ext == ".hkobj")
+        {
+            PlacePrefabInLevel(asset.FullPath);
+            return;
+        }
+        if (ext == ".cs")
+        {
+            if (EntityList.SelectedItem is EntityDocument ent)
+            {
+                RecordUndoSnapshot();
+                ent.Script = asset.RelativePath;
+                SelectScriptItem(ent.Script);
+                MarkDirty();
+                LogInfo($"Script '{asset.DisplayName}' asignado a '{ent.Label}'.");
+            }
+            OpenExternalFile(asset.FullPath);
+            return;
+        }
+        if (ext == ".json" && asset.RelativePath.StartsWith("maps/", StringComparison.OrdinalIgnoreCase))
+        {
+            var entry = MapList.Items.OfType<MapEntry>().FirstOrDefault(m => string.Equals(m.Path, asset.FullPath, StringComparison.OrdinalIgnoreCase));
+            if (entry is not null) MapList.SelectedItem = entry;
+            return;
+        }
+        if (ext is ".wav" or ".mp3" or ".wma")
+        {
+            if (_map is null) return;
+            RecordUndoSnapshot();
+            _map.AmbientAudio = asset.RelativePath;
+            AmbientAudioText.Text = _map.AmbientAudio;
+            MarkDirty();
+            LogInfo($"Audio ambiente asignado: {asset.RelativePath}");
+            return;
+        }
+        if (ImageExtensions.Contains(ext))
         {
             var mat = GetSelectedSurfaceMaterial();
             if (mat is null) return;
@@ -2035,14 +2439,31 @@ public partial class MainWindow : Window
             LogInfo($"Textura Albedo asignada: {asset.RelativePath}");
             return;
         }
-        if (!ModelExtensions.Contains(asset.Extension))
+        if (!ModelExtensions.Contains(ext))
         {
-            SetStatus("Solo los modelos 3D o imágenes (.png, .jpg, .bmp) pueden asignarse.");
+            SetStatus("Tipo de recurso no asignable directamente.");
             return;
         }
         if (EntityList.SelectedItem is not EntityDocument entity)
         {
-            SetStatus("Seleccioná una entidad antes de asignar un modelo.");
+            if (_map is null) return;
+            RecordUndoSnapshot();
+            entity = new EntityDocument
+            {
+                Kind = "prop",
+                Label = asset.DisplayName,
+                X = _map.Spawn.X + 1.0,
+                Y = _map.Spawn.Y,
+                Model = asset.RelativePath,
+                ModelScale = 1.0
+            };
+            _map.Entities.Add(entity);
+            EntityList.ItemsSource = null;
+            EntityList.ItemsSource = _map.Entities;
+            EntityList.SelectedItem = entity;
+            RenderScene();
+            MarkDirty();
+            LogInfo($"Entidad creada desde modelo: {asset.DisplayName}");
             return;
         }
         RecordUndoSnapshot();
@@ -2052,6 +2473,28 @@ public partial class MainWindow : Window
         RenderScene();
         MarkDirty();
         LogInfo($"Modelo asignado a '{entity.Label}': {asset.RelativePath}");
+    }
+
+    private void PlacePrefabInLevel(string fullPath)
+    {
+        if (_map is null) return;
+        try
+        {
+            var prefab = ProjectFiles.LoadPrefab(fullPath);
+            RecordUndoSnapshot();
+            var instance = prefab.Entity.Clone();
+            instance.Label = prefab.Name;
+            instance.X = Math.Round(_map.Spawn.X + 1.0, 2);
+            instance.Y = Math.Round(_map.Spawn.Y, 2);
+            _map.Entities.Add(instance);
+            EntityList.ItemsSource = null;
+            EntityList.ItemsSource = _map.Entities;
+            EntityList.SelectedItem = instance;
+            RenderScene();
+            MarkDirty();
+            LogInfo($"Prefab '{prefab.Name}' colocado en el nivel.");
+        }
+        catch (Exception ex) { ShowError("No se pudo colocar el prefab", ex); }
     }
 
     private void ValidateScene_Click(object sender, RoutedEventArgs e)
@@ -2135,6 +2578,7 @@ public partial class MainWindow : Window
         EntityRotationY.Text = entity?.RotationY.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
         EntityScale.Text = entity?.ModelScale.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
         EntityDialog.Text = entity?.Dialog ?? "";
+        SelectScriptItem(entity?.Script);
         SelectTargetMapItem(entity?.TargetMap);
         EntityPatrolBox.Text = entity?.PatrolDistance.ToString("0.##", CultureInfo.InvariantCulture) ?? "0";
         EntityPatrolSpeedBox.Text = (entity?.PatrolSpeed ?? 1.5).ToString("0.##", CultureInfo.InvariantCulture);
@@ -2157,6 +2601,13 @@ public partial class MainWindow : Window
         if (sender == EntityDialog)
         {
             entity.Dialog = EntityDialog.Text;
+            MarkDirty();
+            return;
+        }
+        if (sender == EntityScriptBox)
+        {
+            var selectedScript = EntityScriptBox.SelectedItem as string;
+            entity.Script = string.IsNullOrWhiteSpace(selectedScript) || selectedScript == "(ninguno)" ? null : selectedScript.Trim();
             MarkDirty();
             return;
         }
@@ -2296,8 +2747,15 @@ public partial class MainWindow : Window
     }
 
     private sealed record MapEntry(string Name, string Path) { public override string ToString() => Name; }
-    private sealed record AssetEntry(string RelativePath, string Extension, double SizeKb)
+    private sealed record AssetEntry(
+        string RelativePath,
+        string FullPath,
+        string DisplayName,
+        string TypeBadge,
+        string Subtitle,
+        string BadgeBrush,
+        bool IsFolder)
     {
-        public override string ToString() => $"{RelativePath}  ({SizeKb:0.#} KB)";
+        public override string ToString() => DisplayName;
     }
 }

@@ -88,18 +88,20 @@ public static class SceneRenderer
         }
     }
 
-    public static Transform3DGroup BuildEntityTransform(EntityDocument entity, bool importedModel, double? overrideX = null, double? overrideZ = null)
+    public static Transform3DGroup BuildEntityTransform(EntityDocument entity, bool importedModel, double? overrideX = null, double? overrideZ = null, double? overrideY = null, double? overrideRotY = null)
     {
         var scale = importedModel ? entity.ModelScale : entity.ModelScale / SceneMetrics.DefaultEntityScale;
         var gx = overrideX ?? entity.X;
         var gz = overrideZ ?? entity.Y;
+        var gy = overrideY ?? entity.ModelY;
+        var rotY = overrideRotY ?? entity.RotationY;
         return new Transform3DGroup
         {
             Children = new Transform3DCollection
             {
                 new ScaleTransform3D(scale, scale, scale),
-                new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), entity.RotationY)),
-                new TranslateTransform3D(SceneMetrics.GridToWorld(gx), entity.ModelY, SceneMetrics.GridToWorld(gz))
+                new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), rotY)),
+                new TranslateTransform3D(SceneMetrics.GridToWorld(gx), gy, SceneMetrics.GridToWorld(gz))
             }
         };
     }

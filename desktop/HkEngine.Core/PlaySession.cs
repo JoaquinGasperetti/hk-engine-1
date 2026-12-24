@@ -39,6 +39,10 @@ public sealed class PlaySession
     private readonly HashSet<EntityDocument> _collectedItems = [];
     private readonly HashSet<EntityDocument> _activatedSwitches = [];
     private readonly Dictionary<EntityDocument, EnemyRuntimeState> _enemies = new();
+    private readonly Dictionary<EntityDocument, (double X, double Z)> _scriptPositions = new();
+    private readonly Dictionary<EntityDocument, double> _scriptHeights = new();
+    private readonly Dictionary<EntityDocument, double> _scriptRotations = new();
+    private readonly HashSet<EntityDocument> _destroyedEntities = [];
     private double _dialogTimer;
 
     public const double InteractRange = 1.65;
@@ -86,8 +90,38 @@ public sealed class PlaySession
     public bool IsCollected(EntityDocument entity) => _collectedItems.Contains(entity);
     public bool IsSwitchActivated(EntityDocument entity) => _activatedSwitches.Contains(entity);
 
-    public (double X, double Z) GetEntityPosition(EntityDocument entity) =>
-        _enemies.TryGetValue(entity, out var state) ? (state.X, state.Z) : (entity.X, entity.Y);
+    public (double X, double Z) GetEntityPosition(EntityDocument entity)
+    {
+        if (_scriptPositions.TryGetValue(entity, out var sp)) return sp;
+        return _enemies.TryGetValue(entity, out var state) ? (state.X, state.Z) : (entity.X, entity.Y);
+    }
+
+    public void SetEntityPosition(EntityDocument entity, double x, double z)
+    {
+        _scriptPositions[entity] = (x, z);
+        if (_enemies.TryGetValue(entity, out var state)) { state.X = x; state.Z = z; }
+    }
+
+    public double GetEntityHeight(EntityDocument entity) =>
+        _scriptHeights.TryGetValue(entity, out var y) ? y : entity.ModelY;
+
+    public void SetEntityHeight(EntityDocument entity, double y) => _scriptHeights[entity] = y;
+
+    public double GetEntityRotationY(EntityDocument entity) =>
+        _scriptRotations.TryGetValue(entity, out var r) ? r : entity.RotationY;
+
+    public void SetEntityRotationY(EntityDocument entity, double rotY) => _scriptRotations[entity] = rotY;
+
+    public bool IsDestroyed(EntityDocument entity) => _destroyedEntities.Contains(entity);
+
+    public void DestroyEntity(EntityDocument entity)
+    {
+        _destroyedEntities.Add(entity);
+        _collectedItems.Add(entity);
+    }
+
+    public bool HasRuntimeTransformOverride(EntityDocument entity) =>
+        _scriptPositions.ContainsKey(entity) || _scriptHeights.ContainsKey(entity) || _scriptRotations.ContainsKey(entity);
 
     public void Update(double dt)
     {
@@ -151,7 +185,7 @@ public sealed class PlaySession
 
         foreach (var entity in _map.Entities)
         {
-            if (_collectedItems.Contains(entity)) continue;
+            if (_collectedItems.Contains(entity) || _destroyedEntities.Contains(entity)) continue;
             if (IsKind(entity, "item")) continue;
             if (IsKind(entity, "enemy")) continue; // Enemy collision triggers detection
 
@@ -177,7 +211,7 @@ public sealed class PlaySession
                 ? $"[E] Desactivar {NearbyEntity.Label}"
                 : $"[E] Activar {NearbyEntity.Label}",
             "npc" => $"[E] Hablar con {NearbyEntity.Label}",
-            _ => string.IsNullOrWhiteSpace(NearbyEntity.Dialog) ? null : $"[E] Examinar {NearbyEntity.Label}"
+            _ => (!string.IsNullOrWhiteSpace(NearbyEntity.Dialog) || !string.IsNullOrWhiteSpace(NearbyEntity.Script)) ? $"[E] Examinar {NearbyEntity.Label}" : null
         };
     }
 
@@ -250,11 +284,12 @@ public sealed class PlaySession
 
         foreach (var entity in _map.Entities)
         {
-            if (_collectedItems.Contains(entity)) continue;
+            if (_collectedItems.Contains(entity) || _destroyedEntities.Contains(entity)) continue;
             var isInteractable = IsKind(entity, "item")
                 || IsKind(entity, "switch")
                 || IsKind(entity, "npc")
                 || !string.IsNullOrWhiteSpace(entity.TargetMap)
+                || !string.IsNullOrWhiteSpace(entity.Script)
                 || !string.IsNullOrWhiteSpace(entity.Dialog);
             if (!isInteractable) continue;
 

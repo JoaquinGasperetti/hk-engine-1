@@ -1,0 +1,15 @@
+<Window x:Class="HkEngine.Studio.InputDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Nuevo elemento" Width="390" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        Background="#171b23" Foreground="#eef2f8">
+    <StackPanel Margin="16">
+        <TextBlock x:Name="PromptText" Text="Nombre:" FontSize="12" Foreground="#cbd5e1" Margin="0,0,0,8" TextWrapping="Wrap"/>
+        <TextBox x:Name="InputBox" Margin="0,0,0,14" Padding="6,5" FontSize="12"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="Cancelar" Width="88" Padding="0,5" Margin="0,0,8,0" IsCancel="True"/>
+            <Button Content="Crear" Width="88" Padding="0,5" IsDefault="True" Click="Ok_Click" Background="#2563eb" Foreground="White" BorderBrush="#3b82f6"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

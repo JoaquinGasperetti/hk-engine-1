@@ -31,6 +31,13 @@ public static class MapValidator
             if (entity.ModelScale <= 0)
                 issues.Add(new(LogLevel.Warn, $"Entidad '{entity.Label}': escala inválida ({entity.ModelScale:0.##})."));
 
+            if (!string.IsNullOrWhiteSpace(entity.Script) && !string.IsNullOrWhiteSpace(projectRoot))
+            {
+                var scriptPath = Path.GetFullPath(Path.Combine(projectRoot, entity.Script.Replace('/', Path.DirectorySeparatorChar)));
+                if (!File.Exists(scriptPath))
+                    issues.Add(new(LogLevel.Error, $"Entidad '{entity.Label}': no existe el script '{entity.Script}'."));
+            }
+
             if (!string.IsNullOrWhiteSpace(entity.TargetMap) && !string.IsNullOrWhiteSpace(projectRoot))
             {
                 var targetMapPath = Path.Combine(projectRoot, "maps", entity.TargetMap.Trim() + ".json");
