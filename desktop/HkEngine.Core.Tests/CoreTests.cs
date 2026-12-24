@@ -145,4 +145,29 @@ public sealed class CoreTests
         var pos = session.GetEntityPosition(map.Entities[0]);
         Assert.True(pos.X > 4.4, $"Expected custom speed patrol to move > 4.4, got {pos.X}");
     }
+
+    [Fact]
+    public void MapSerialization_PreservesUvScaleAndAtmosphereFog()
+    {
+        var map = new MapDocument
+        {
+            FloorMaterial = new SurfaceMaterialDocument { Color = "#556677", UvScaleX = 4.0, UvScaleY = 2.5 },
+            Atmosphere = new AtmosphereDocument
+            {
+                AmbientColor = "#AABBCC",
+                FogEnabled = true,
+                FogColor = "#112233",
+                FogStart = 6.0,
+                FogEnd = 28.0
+            }
+        };
+        var roundtrip = ProjectFiles.DeserializeMap(ProjectFiles.SerializeMap(map));
+        Assert.Equal(4.0, roundtrip.FloorMaterial.UvScaleX);
+        Assert.Equal(2.5, roundtrip.FloorMaterial.UvScaleY);
+        Assert.True(roundtrip.Atmosphere.FogEnabled);
+        Assert.Equal("#112233", roundtrip.Atmosphere.FogColor);
+        Assert.Equal("#AABBCC", roundtrip.Atmosphere.AmbientColor);
+        Assert.Equal(6.0, roundtrip.Atmosphere.FogStart);
+        Assert.Equal(28.0, roundtrip.Atmosphere.FogEnd);
+    }
 }

@@ -145,4 +145,39 @@ public static class SceneRenderer
         HexColorHelper.TryParseRgbHex(value, out var r, out var g, out var b)
             ? MediaColor.FromRgb(r, g, b)
             : MediaColor.FromRgb(255, 220, 175);
+
+    public static void ApplyUvScale(HelixToolkit.SharpDX.MeshGeometry3D geometry, double scaleX, double scaleY)
+    {
+        var sx = (float)Math.Clamp(scaleX <= 0 ? 1.0 : scaleX, 0.05, 64.0);
+        var sy = (float)Math.Clamp(scaleY <= 0 ? 1.0 : scaleY, 0.05, 64.0);
+        if (Math.Abs(sx - 1f) < 0.0001f && Math.Abs(sy - 1f) < 0.0001f) return;
+        var uvs = geometry.TextureCoordinates;
+        if (uvs is null || uvs.Count == 0) return;
+        for (var i = 0; i < uvs.Count; i++)
+            uvs[i] = new System.Numerics.Vector2(uvs[i].X * sx, uvs[i].Y * sy);
+        geometry.UpdateVertices();
+    }
+
+    public static MediaColor ComputeAmbientColor(MapDocument map)
+    {
+        var lightMul = Math.Clamp(map.Atmosphere.LightMul, 0, 3);
+        var amount = Math.Clamp(map.Lighting.Ambient * lightMul, 0.02, 1.0);
+        var tint = HexColorHelper.TryParseRgbHex(map.Atmosphere.AmbientColor, out var r, out var g, out var b)
+            ? MediaColor.FromRgb(r, g, b)
+            : MediaColor.FromRgb(255, 255, 255);
+        return MediaColor.FromRgb(
+            (byte)Math.Clamp(tint.R * amount, 0, 255),
+            (byte)Math.Clamp(tint.G * amount, 0, 255),
+            (byte)Math.Clamp(tint.B * amount, 0, 255));
+    }
+
+    public static MediaColor ResolveBackgroundColor(MapDocument map)
+    {
+        if (map.Atmosphere.FogEnabled && HexColorHelper.TryParseRgbHex(map.Atmosphere.FogColor, out var fr, out var fg, out var fb))
+            return MediaColor.FromRgb(fr, fg, fb);
+        return MediaColor.FromRgb(
+            (byte)Math.Clamp(map.Atmosphere.ClearR, 0, 255),
+            (byte)Math.Clamp(map.Atmosphere.ClearG, 0, 255),
+            (byte)Math.Clamp(map.Atmosphere.ClearB, 0, 255));
+    }
 }

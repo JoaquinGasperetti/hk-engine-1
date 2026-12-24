@@ -704,10 +704,7 @@ public partial class MainWindow : Window
         var columns = grid.Count == 0 ? 0 : grid.Max(r => r.Count);
         if (rows == 0 || columns == 0) return;
 
-        SceneViewport.BackgroundColor = MediaColor.FromRgb(
-            (byte)Math.Clamp(_map.Atmosphere.ClearR, 0, 255),
-            (byte)Math.Clamp(_map.Atmosphere.ClearG, 0, 255),
-            (byte)Math.Clamp(_map.Atmosphere.ClearB, 0, 255));
+        SceneViewport.BackgroundColor = SceneRenderer.ResolveBackgroundColor(_map);
 
         ShadowMap.OrthoWidth = Math.Max(20, Math.Max(rows, columns) * 2.6);
         ShadowMap.Distance = Math.Max(30, Math.Max(rows, columns) * 3.5);
@@ -752,14 +749,14 @@ public partial class MainWindow : Window
             }
         }
 
-        AddMesh(floorBuilder, floorMat, true);
+        AddMesh(floorBuilder, floorMat, true, uvScaleX: _map.FloorMaterial.UvScaleX, uvScaleY: _map.FloorMaterial.UvScaleY);
         foreach (var (cell, builder) in wallModels)
         {
             var key = cell.ToString(CultureInfo.InvariantCulture);
             var wallDoc = _map.WallMaterials.TryGetValue(key, out var wd)
                 ? wd
                 : new SurfaceMaterialDocument { Color = wallColors.GetValueOrDefault(cell, "#8995A3"), Metallic = 0.22, Roughness = 0.78 };
-            AddMesh(builder, BuildSurfaceMaterial(wallDoc), true);
+            AddMesh(builder, BuildSurfaceMaterial(wallDoc), true, uvScaleX: wallDoc.UvScaleX, uvScaleY: wallDoc.UvScaleY);
         }
 
         foreach (var entity in _map.Entities)
@@ -821,12 +818,27 @@ public partial class MainWindow : Window
             var bulb = new MeshBuilder();
             bulb.AddSphere(pos, 0.16f, 12, 8);
             AddMesh(bulb, Material(light.Color, 1f, 0.15f, emissive: true), false);
+
+            if (!_playing && ReferenceEquals(LightList.SelectedItem, light))
+            {
+                var ring = new MeshBuilder();
+                var r = (float)Math.Clamp(light.Range, 0.25, 100);
+                const int segs = 28;
+                for (var s = 0; s < segs; s++)
+                {
+                    var a0 = s * (Math.PI * 2.0 / segs);
+                    var a1 = (s + 1) * (Math.PI * 2.0 / segs);
+                    var p0 = new Vector3(pos.X + (float)Math.Cos(a0) * r, pos.Y, pos.Z + (float)Math.Sin(a0) * r);
+                    var p1 = new Vector3(pos.X + (float)Math.Cos(a1) * r, pos.Y, pos.Z + (float)Math.Sin(a1) * r);
+                    ring.AddCylinder(p0, p1, 0.035f, 4);
+                }
+                AddMesh(ring, Material(light.Color, 1f, 0.1f, emissive: true), false);
+            }
         }
 
         var lightMultiplier = Math.Clamp(_map.Atmosphere.LightMul, 0, 3);
-        var ambient = (float)Math.Clamp(_map.Lighting.Ambient * lightMultiplier, 0.02, 1.0);
         var ambientLight = SceneViewport.Items.OfType<AmbientLight3D>().FirstOrDefault();
-        if (ambientLight is not null) ambientLight.Color = MediaColor.FromScRgb(1, ambient, ambient, ambient);
+        if (ambientLight is not null) ambientLight.Color = SceneRenderer.ComputeAmbientColor(_map);
         var yaw = _map.Lighting.Yaw;
         var elevation = Math.Clamp(_map.Lighting.Elevation, 0.08, 1.5);
         SunLight.Direction = new Vector3D(-Math.Cos(yaw) * Math.Cos(elevation), -Math.Sin(elevation), -Math.Sin(yaw) * Math.Cos(elevation));
@@ -1111,11 +1123,13 @@ public partial class MainWindow : Window
         SceneViewport.InvalidateRender();
     }
 
-    private MeshGeometryModel3D AddMesh(MeshBuilder builder, HelixToolkit.Wpf.SharpDX.Material material, bool castsShadow, Transform3D? transform = null)
+    private MeshGeometryModel3D AddMesh(MeshBuilder builder, HelixToolkit.Wpf.SharpDX.Material material, bool castsShadow, Transform3D? transform = null, double uvScaleX = 1.0, double uvScaleY = 1.0)
     {
+        var geometry = Converter.ToMeshGeometry3D(builder.ToMesh());
+        SceneRenderer.ApplyUvScale(geometry, uvScaleX, uvScaleY);
         var model = new MeshGeometryModel3D
         {
-            Geometry = Converter.ToMeshGeometry3D(builder.ToMesh()),
+            Geometry = geometry,
             Material = material,
             Transform = transform ?? Transform3D.Identity,
             IsThrowingShadow = castsShadow,
@@ -1560,6 +1574,8 @@ public partial class MainWindow : Window
             MatColorBox.Text = mat.Color;
             MatMetallicBox.Text = mat.Metallic.ToString("0.##", CultureInfo.InvariantCulture);
             MatRoughnessBox.Text = mat.Roughness.ToString("0.##", CultureInfo.InvariantCulture);
+            MatUvXBox.Text = mat.UvScaleX.ToString("0.##", CultureInfo.InvariantCulture);
+            MatUvYBox.Text = mat.UvScaleY.ToString("0.##", CultureInfo.InvariantCulture);
             MatAlbedoText.Text = string.IsNullOrWhiteSpace(mat.AlbedoMap) ? "Albedo: ninguno" : $"Albedo: {Path.GetFileName(mat.AlbedoMap)}";
             MatNormalText.Text = string.IsNullOrWhiteSpace(mat.NormalMap) ? "Normal: ninguno" : $"Normal: {Path.GetFileName(mat.NormalMap)}";
             MatRoughnessText.Text = string.IsNullOrWhiteSpace(mat.RoughnessMap) ? "Roughness: ninguno" : $"Roughness: {Path.GetFileName(mat.RoughnessMap)}";
@@ -1581,6 +1597,8 @@ public partial class MainWindow : Window
         mat.Color = HexColorHelper.FormatRgbHex(r, g, b);
         if (double.TryParse(MatMetallicBox.Text, CultureInfo.InvariantCulture, out var met)) mat.Metallic = Math.Clamp(met, 0, 1);
         if (double.TryParse(MatRoughnessBox.Text, CultureInfo.InvariantCulture, out var rough)) mat.Roughness = Math.Clamp(rough, 0, 1);
+        if (double.TryParse(MatUvXBox.Text, CultureInfo.InvariantCulture, out var uvx)) mat.UvScaleX = Math.Clamp(uvx, 0.05, 64);
+        if (double.TryParse(MatUvYBox.Text, CultureInfo.InvariantCulture, out var uvy)) mat.UvScaleY = Math.Clamp(uvy, 0.05, 64);
         RenderScene();
         MarkDirty();
     }
@@ -1819,6 +1837,11 @@ public partial class MainWindow : Window
         LightMultiplier.Text = _map.Atmosphere.LightMul.ToString("0.##", CultureInfo.InvariantCulture);
         ShadowResolutionBox.Text = _map.Lighting.ShadowResolution.ToString(CultureInfo.InvariantCulture);
         DynamicShadows.IsChecked = _map.Lighting.Shadows;
+        AmbientColorBox.Text = _map.Atmosphere.AmbientColor;
+        FogEnabledCheck.IsChecked = _map.Atmosphere.FogEnabled;
+        FogColorBox.Text = _map.Atmosphere.FogColor;
+        FogStartBox.Text = _map.Atmosphere.FogStart.ToString("0.##", CultureInfo.InvariantCulture);
+        FogEndBox.Text = _map.Atmosphere.FogEnd.ToString("0.##", CultureInfo.InvariantCulture);
         AmbientAudioText.Text = string.IsNullOrWhiteSpace(_map.AmbientAudio) ? "Audio: ninguno" : _map.AmbientAudio;
         _updatingInspector = false;
     }
@@ -1848,6 +1871,15 @@ public partial class MainWindow : Window
         if (int.TryParse(ShadowResolutionBox.Text, CultureInfo.InvariantCulture, out var shadowRes)) _map.Lighting.ShadowResolution = Math.Clamp(shadowRes, 256, 4096);
         _map.Lighting.Color = HexColorHelper.FormatRgbHex(r, g, b);
         _map.Lighting.Shadows = DynamicShadows.IsChecked == true;
+        if (HexColorHelper.TryParseRgbHex(AmbientColorBox.Text, out var ar, out var ag, out var ab))
+            _map.Atmosphere.AmbientColor = HexColorHelper.FormatRgbHex(ar, ag, ab);
+        _map.Atmosphere.FogEnabled = FogEnabledCheck.IsChecked == true;
+        if (HexColorHelper.TryParseRgbHex(FogColorBox.Text, out var fr, out var fg, out var fb))
+            _map.Atmosphere.FogColor = HexColorHelper.FormatRgbHex(fr, fg, fb);
+        if (double.TryParse(FogStartBox.Text, CultureInfo.InvariantCulture, out var fstart))
+            _map.Atmosphere.FogStart = Math.Clamp(fstart, 0, 500);
+        if (double.TryParse(FogEndBox.Text, CultureInfo.InvariantCulture, out var fend))
+            _map.Atmosphere.FogEnd = Math.Clamp(fend, 1, 1000);
         RenderScene();
         MarkDirty();
     }
@@ -1885,6 +1917,7 @@ public partial class MainWindow : Window
         }
         else LightX.Text = LightY.Text = LightZ.Text = LightRange.Text = LightIntensity.Text = LightColor.Text = "";
         _updatingInspector = false;
+        if (_map is not null && !_playing) RenderScene();
         UpdateGizmo();
     }
 

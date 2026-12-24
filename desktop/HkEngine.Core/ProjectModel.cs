@@ -36,6 +36,8 @@ public sealed class SurfaceMaterialDocument
     public string? RoughnessMap { get; set; }
     public double Metallic { get; set; } = 0.15;
     public double Roughness { get; set; } = 0.78;
+    public double UvScaleX { get; set; } = 1.0;
+    public double UvScaleY { get; set; } = 1.0;
 }
 
 public sealed class SpawnDocument
@@ -51,6 +53,11 @@ public sealed class AtmosphereDocument
     public int ClearG { get; set; } = 16;
     public int ClearB { get; set; } = 24;
     public double LightMul { get; set; } = 1;
+    public string AmbientColor { get; set; } = "#FFFFFF";
+    public bool FogEnabled { get; set; }
+    public string FogColor { get; set; } = "#101824";
+    public double FogStart { get; set; } = 8.0;
+    public double FogEnd { get; set; } = 36.0;
 }
 
 public sealed class LightingDocument

@@ -194,10 +194,7 @@ public partial class GameWindow : Window
         var cols = rows == 0 ? 0 : grid.Max(r => r.Count);
         if (rows == 0 || cols == 0) return;
 
-        GameViewport.BackgroundColor = MediaColor.FromRgb(
-            (byte)Math.Clamp(_map.Atmosphere.ClearR, 0, 255),
-            (byte)Math.Clamp(_map.Atmosphere.ClearG, 0, 255),
-            (byte)Math.Clamp(_map.Atmosphere.ClearB, 0, 255));
+        GameViewport.BackgroundColor = SceneRenderer.ResolveBackgroundColor(_map);
 
         ShadowMap.OrthoWidth = Math.Max(20, Math.Max(rows, cols) * 2.6);
         ShadowMap.Distance = Math.Max(30, Math.Max(rows, cols) * 3.5);
@@ -228,7 +225,7 @@ public partial class GameWindow : Window
             }
         }
 
-        AddMesh(floorBuilder, SceneRenderer.BuildSurfaceMaterial(root, _map.FloorMaterial), true);
+        AddMesh(floorBuilder, SceneRenderer.BuildSurfaceMaterial(root, _map.FloorMaterial), true, uvScaleX: _map.FloorMaterial.UvScaleX, uvScaleY: _map.FloorMaterial.UvScaleY);
         foreach (var (cell, builder) in wallModels)
         {
             var key = cell.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -240,7 +237,7 @@ public partial class GameWindow : Window
                     Metallic = 0.22,
                     Roughness = 0.78
                 };
-            AddMesh(builder, SceneRenderer.BuildSurfaceMaterial(root, wallDoc), true);
+            AddMesh(builder, SceneRenderer.BuildSurfaceMaterial(root, wallDoc), true, uvScaleX: wallDoc.UvScaleX, uvScaleY: wallDoc.UvScaleY);
         }
 
         foreach (var entity in _map.Entities)
@@ -307,9 +304,8 @@ public partial class GameWindow : Window
         }
 
         var lightMul = Math.Clamp(_map.Atmosphere.LightMul, 0, 3);
-        var ambient = (float)Math.Clamp(_map.Lighting.Ambient * lightMul, 0.02, 1.0);
         var ambientLight = GameViewport.Items.OfType<AmbientLight3D>().FirstOrDefault();
-        if (ambientLight is not null) ambientLight.Color = MediaColor.FromScRgb(1, ambient, ambient, ambient);
+        if (ambientLight is not null) ambientLight.Color = SceneRenderer.ComputeAmbientColor(_map);
 
         var yaw = _map.Lighting.Yaw;
         var elev = Math.Clamp(_map.Lighting.Elevation, 0.08, 1.5);
@@ -320,11 +316,13 @@ public partial class GameWindow : Window
         SunLight.Visibility = _map.Lighting.Intensity <= 0 ? Visibility.Hidden : Visibility.Visible;
     }
 
-    private MeshGeometryModel3D AddMesh(MeshBuilder builder, HelixToolkit.Wpf.SharpDX.Material material, bool castsShadow, Transform3D? transform = null)
+    private MeshGeometryModel3D AddMesh(MeshBuilder builder, HelixToolkit.Wpf.SharpDX.Material material, bool castsShadow, Transform3D? transform = null, double uvScaleX = 1.0, double uvScaleY = 1.0)
     {
+        var geometry = Converter.ToMeshGeometry3D(builder.ToMesh());
+        SceneRenderer.ApplyUvScale(geometry, uvScaleX, uvScaleY);
         var model = new MeshGeometryModel3D
         {
-            Geometry = Converter.ToMeshGeometry3D(builder.ToMesh()),
+            Geometry = geometry,
             Material = material,
             Transform = transform ?? Transform3D.Identity,
             IsThrowingShadow = castsShadow,
