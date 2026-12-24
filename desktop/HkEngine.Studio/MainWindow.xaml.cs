@@ -395,14 +395,41 @@ public partial class MainWindow : Window
         {
             var sourceRoot = Path.GetDirectoryName(_projectFile)!;
             var targetRoot = Path.Combine(dialog.FolderName, Path.GetFileName(sourceRoot) + "_build");
-            CopyDirectory(sourceRoot, targetRoot);
-            LogInfo($"Proyecto exportado en {targetRoot}");
-            SetStatus($"Exportado · {targetRoot}");
+            var targetGame = Path.Combine(targetRoot, "game");
+            CopyDirectory(sourceRoot, targetGame);
+
+            var runtimeExe = FindRuntimeExecutable();
+            if (runtimeExe is not null)
+            {
+                var destExe = Path.Combine(targetRoot, $"{Path.GetFileName(sourceRoot)}.exe");
+                File.Copy(runtimeExe, destExe, true);
+                LogInfo($"Juego exportado con ejecutable: {destExe}");
+                SetStatus($"Exportado listo para jugar · {destExe}");
+            }
+            else
+            {
+                LogWarn("Se exportó la carpeta 'game/', pero no se encontró HkEngine.Runtime.exe. Ejecutá desktop\\build-game.cmd para incluir el ejecutable.");
+                SetStatus($"Exportado (sin .exe) · {targetRoot}");
+            }
         }
         catch (Exception ex)
         {
             ShowError("No se pudo exportar el proyecto", ex);
         }
+    }
+
+
+    private static string? FindRuntimeExecutable()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        var candidates = new[]
+        {
+            Path.Combine(baseDir, "HkEngine.Runtime.exe"),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "runtime", "HkEngine.Runtime.exe")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "publish", "runtime", "HkEngine.Runtime.exe")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "..", "desktop", "publish", "runtime", "HkEngine.Runtime.exe"))
+        };
+        return candidates.FirstOrDefault(File.Exists);
     }
 
     private static void CopyDirectory(string sourceDir, string targetDir)
