@@ -32,6 +32,8 @@ public partial class MainWindow : Window
 {
     private string? _projectFile;
     private string? _activeMapFile;
+    private MapDocument? _editorMapBackup;
+    private string? _editorMapFileBackup;
     private ProjectDocument? _project;
     private MapDocument? _map;
     private bool _updatingInspector;
@@ -331,6 +333,61 @@ public partial class MainWindow : Window
         catch (Exception ex) { ShowError("No se pudo crear el mapa", ex); }
     }
 
+    private void DuplicateMap_Click(object sender, RoutedEventArgs e)
+    {
+        if (_projectFile is null || _map is null || _activeMapFile is null)
+        {
+            SetStatus("Abrí un mapa antes de duplicarlo.");
+            return;
+        }
+        var mapsDirectory = Path.Combine(Path.GetDirectoryName(_projectFile)!, "maps");
+        Directory.CreateDirectory(mapsDirectory);
+        var baseName = Path.GetFileNameWithoutExtension(_activeMapFile);
+        var dialog = new SaveFileDialog
+        {
+            InitialDirectory = mapsDirectory,
+            FileName = $"{baseName}_copia.json",
+            Filter = "Mapa HK (*.json)|*.json",
+            Title = "Duplicar mapa actual"
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        try
+        {
+            var copy = ProjectFiles.DeserializeMap(ProjectFiles.SerializeMap(_map));
+            copy.Name = Path.GetFileNameWithoutExtension(dialog.FileName);
+            ProjectFiles.SaveMap(dialog.FileName, copy);
+            _dirty = false;
+            ReloadMapList(dialog.FileName);
+            LogInfo($"Mapa duplicado: {copy.Name}");
+        }
+        catch (Exception ex) { ShowError("No se pudo duplicar el mapa", ex); }
+    }
+
+    private void DeleteMap_Click(object sender, RoutedEventArgs e)
+    {
+        if (_projectFile is null || MapList.SelectedItem is not MapEntry entry) return;
+        if (MapList.Items.Count <= 1)
+        {
+            SetStatus("No podés eliminar el único mapa del proyecto.");
+            return;
+        }
+        var answer = MessageBox.Show(
+            this,
+            $"¿Eliminar el mapa '{entry.Name}' del disco?",
+            "Eliminar mapa",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (answer != MessageBoxResult.Yes) return;
+        try
+        {
+            File.Delete(entry.Path);
+            _dirty = false;
+            ReloadMapList();
+            LogInfo($"Mapa eliminado: {entry.Name}");
+        }
+        catch (Exception ex) { ShowError("No se pudo eliminar el mapa", ex); }
+    }
+
     private void ProjectSettings_Click(object sender, RoutedEventArgs e)
     {
         if (_projectFile is null || _project is null)
@@ -565,7 +622,42 @@ public partial class MainWindow : Window
             target = MapList.Items.OfType<MapEntry>().FirstOrDefault(m => string.Equals(m.Path, selectPath, StringComparison.OrdinalIgnoreCase));
         if (target is null && !string.IsNullOrWhiteSpace(preferredName))
             target = MapList.Items.OfType<MapEntry>().FirstOrDefault(m => string.Equals(m.Name, preferredName, StringComparison.OrdinalIgnoreCase));
+        RefreshTargetMapChoices();
         MapList.SelectedItem = target ?? MapList.Items.OfType<MapEntry>().FirstOrDefault();
+    }
+
+    private void RefreshTargetMapChoices()
+    {
+        var previous = _updatingInspector;
+        _updatingInspector = true;
+        try
+        {
+            var current = (EntityList.SelectedItem as EntityDocument)?.TargetMap;
+            EntityTargetMapBox.Items.Clear();
+            EntityTargetMapBox.Items.Add("(ninguno)");
+            foreach (var entry in MapList.Items.OfType<MapEntry>())
+                EntityTargetMapBox.Items.Add(entry.Name);
+            SelectTargetMapItem(current);
+        }
+        finally
+        {
+            _updatingInspector = previous;
+        }
+    }
+
+    private void SelectTargetMapItem(string? targetMap)
+    {
+        if (string.IsNullOrWhiteSpace(targetMap))
+        {
+            EntityTargetMapBox.SelectedIndex = 0;
+            return;
+        }
+        var match = EntityTargetMapBox.Items.OfType<string>()
+            .FirstOrDefault(s => string.Equals(s, targetMap.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (match is not null)
+            EntityTargetMapBox.SelectedItem = match;
+        else
+            EntityTargetMapBox.SelectedIndex = 0;
     }
 
     private void MapList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -678,17 +770,37 @@ public partial class MainWindow : Window
                 continue;
             }
             RemoveAndDisposeEntityModel(entity);
-            var color = entity.Kind.ToLowerInvariant() switch
-            {
-                "enemy" => "#EB343A",
-                "npc" => "#55D8FF",
-                "switch" => "#25D6B1",
-                "item" => "#FFC34D",
-                _ => "#B7C5D9"
-            };
+            var isPortal = !string.IsNullOrWhiteSpace(entity.TargetMap);
+            var color = isPortal
+                ? "#A855F7"
+                : SceneRenderer.GetEntityFallbackColor(entity.Kind);
             var shape = new MeshBuilder();
             shape.AddBox(new Vector3(0, 0.62f, 0), 0.72f, 1.24f, 0.72f);
-            _entityModels[entity] = AddMesh(shape, Material(color, 0.9f, 0.3f), true, EntityTransform(entity, false));
+            _entityModels[entity] = AddMesh(shape, Material(color, 0.9f, 0.3f, emissive: isPortal), true, EntityTransform(entity, false));
+        }
+
+        // Visual 3D patrol path indicator for enemies (editor mode only)
+        if (!_playing)
+        {
+            foreach (var enemy in _map.Entities)
+            {
+                if (!string.Equals(enemy.Kind, "enemy", StringComparison.OrdinalIgnoreCase) || enemy.PatrolDistance <= 0.05)
+                    continue;
+                var halfLen = (float)(enemy.PatrolDistance * SceneMetrics.TileSize);
+                var bar = new MeshBuilder();
+                bar.AddBox(new Vector3(0, 0.08f, 0), halfLen * 2f, 0.06f, 0.14f);
+                bar.AddSphere(new Vector3(-halfLen, 0.12f, 0), 0.14f, 8, 6);
+                bar.AddSphere(new Vector3(halfLen, 0.12f, 0), 0.14f, 8, 6);
+                var pathTransform = new Transform3DGroup
+                {
+                    Children = new Transform3DCollection
+                    {
+                        new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), -enemy.RotationY)),
+                        new TranslateTransform3D(SceneMetrics.GridToWorld(enemy.X), enemy.ModelY, SceneMetrics.GridToWorld(enemy.Y))
+                    }
+                };
+                AddMesh(bar, Material("#F97316", 1f, 0.1f, emissive: true), false, pathTransform);
+            }
         }
 
         var spawn = new MeshBuilder();
@@ -773,6 +885,14 @@ public partial class MainWindow : Window
             _audio.Stop();
             _pressedKeys.Clear();
             _playSession = null;
+            if (_editorMapBackup is not null)
+            {
+                _map = _editorMapBackup;
+                _activeMapFile = _editorMapFileBackup;
+                _editorMapBackup = null;
+                _editorMapFileBackup = null;
+                ViewportSceneName.Text = _map.Name;
+            }
             SceneViewport.IsRotationEnabled = true;
             SceneViewport.IsPanEnabled = true;
             SceneViewport.IsZoomEnabled = true;
@@ -863,9 +983,42 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(result.LogMessage))
             LogInfo($"[PLAY] {result.LogMessage}");
 
-        if (!string.IsNullOrWhiteSpace(result.NextMap))
+        if (!string.IsNullOrWhiteSpace(result.NextMap) && _projectFile is not null)
         {
-            _playSession.ShowDialog("PORTAL", $"Destino configurado: '{result.NextMap}'. En el juego exportado carga maps/{result.NextMap}.json.", 4.0);
+            var clean = result.NextMap.Trim();
+            if (clean.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                clean = clean[..^5];
+            var root = Path.GetDirectoryName(_projectFile)!;
+            var targetPath = Path.Combine(root, "maps", clean + ".json");
+            if (File.Exists(targetPath))
+            {
+                if (_editorMapBackup is null)
+                {
+                    _editorMapBackup = _map;
+                    _editorMapFileBackup = _activeMapFile;
+                }
+                try
+                {
+                    var nextMap = ProjectFiles.LoadMap(targetPath);
+                    _map = nextMap;
+                    _playSession = new PlaySession(nextMap);
+                    ViewportSceneName.Text = $"{nextMap.Name} (portal)";
+                    RenderScene();
+                    _audio.PlayLoop(root, nextMap.AmbientAudio);
+                    UpdatePlayHud();
+                    UpdateGameCamera();
+                    LogInfo($"[PLAY] Portal cargado: {nextMap.Name}");
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    _playSession.ShowDialog("ERROR", $"No se pudo abrir '{clean}': {ex.Message}", 4.0);
+                }
+            }
+            else
+            {
+                _playSession.ShowDialog("PORTAL", $"No se encontró maps/{clean}.json.", 3.5);
+            }
         }
 
         if (result.CollectedItem is not null && _entityModels.TryGetValue(result.CollectedItem, out var collectedModel))
@@ -1949,8 +2102,9 @@ public partial class MainWindow : Window
         EntityRotationY.Text = entity?.RotationY.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
         EntityScale.Text = entity?.ModelScale.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
         EntityDialog.Text = entity?.Dialog ?? "";
-        EntityTargetMapBox.Text = entity?.TargetMap ?? "";
+        SelectTargetMapItem(entity?.TargetMap);
         EntityPatrolBox.Text = entity?.PatrolDistance.ToString("0.##", CultureInfo.InvariantCulture) ?? "0";
+        EntityPatrolSpeedBox.Text = (entity?.PatrolSpeed ?? 1.5).ToString("0.##", CultureInfo.InvariantCulture);
         EntityModelText.Text = string.IsNullOrWhiteSpace(entity?.Model) ? "Sin modelo (bloque)" : entity.Model;
         EntityKind.SelectedItem = EntityKind.Items.OfType<ComboBoxItem>().FirstOrDefault(item => string.Equals(item.Content?.ToString(), entity?.Kind, StringComparison.OrdinalIgnoreCase));
         _updatingInspector = false;
@@ -1975,7 +2129,9 @@ public partial class MainWindow : Window
         }
         if (sender == EntityTargetMapBox)
         {
-            entity.TargetMap = string.IsNullOrWhiteSpace(EntityTargetMapBox.Text) ? null : EntityTargetMapBox.Text.Trim();
+            var selected = EntityTargetMapBox.SelectedItem as string;
+            entity.TargetMap = string.IsNullOrWhiteSpace(selected) || selected == "(ninguno)" ? null : selected.Trim();
+            RenderScene();
             MarkDirty();
             return;
         }
@@ -1996,7 +2152,10 @@ public partial class MainWindow : Window
         if (double.TryParse(EntityRotationY.Text, CultureInfo.InvariantCulture, out var rotY)) entity.RotationY = rotY;
         if (double.TryParse(EntityScale.Text, CultureInfo.InvariantCulture, out var scale)) entity.ModelScale = Math.Clamp(scale, 0.0001, 1000);
         if (double.TryParse(EntityPatrolBox.Text, CultureInfo.InvariantCulture, out var patrol)) entity.PatrolDistance = Math.Clamp(patrol, 0, 100);
-        if (_entityModels.TryGetValue(entity, out var model))
+        if (double.TryParse(EntityPatrolSpeedBox.Text, CultureInfo.InvariantCulture, out var patrolSpeed)) entity.PatrolSpeed = Math.Clamp(patrolSpeed, 0.1, 20);
+        if (string.Equals(entity.Kind, "enemy", StringComparison.OrdinalIgnoreCase))
+            RenderScene();
+        else if (_entityModels.TryGetValue(entity, out var model))
             model.Transform = EntityTransform(entity, model is SceneNodeGroupModel3D);
         UpdateGizmo();
         SceneViewport.InvalidateRender();

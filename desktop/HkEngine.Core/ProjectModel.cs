@@ -91,6 +91,7 @@ public sealed class EntityDocument
     public double RotationY { get; set; }
     public string? TargetMap { get; set; }
     public double PatrolDistance { get; set; }
+    public double PatrolSpeed { get; set; } = 1.5;
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 
     public EntityDocument Clone() => new()
@@ -106,6 +107,7 @@ public sealed class EntityDocument
         RotationY = RotationY,
         TargetMap = TargetMap,
         PatrolDistance = PatrolDistance,
+        PatrolSpeed = PatrolSpeed,
         Extra = Extra is null ? null : new Dictionary<string, JsonElement>(Extra)
     };
 

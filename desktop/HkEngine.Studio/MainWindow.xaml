@@ -70,7 +70,9 @@
                         </DockPanel>
                         <TextBlock x:Name="ProjectName" Text="Sin proyecto" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" Margin="4,0,4,14"/>
                         <DockPanel Margin="4,0,4,6">
-                            <Button DockPanel.Dock="Right" Content="+ Mapa" Padding="7,2" FontSize="11" Click="NewMap_Click"/>
+                            <Button DockPanel.Dock="Right" Content="−" ToolTip="Eliminar mapa seleccionado" Padding="6,2" Margin="3,0,0,0" FontSize="11" Click="DeleteMap_Click"/>
+                            <Button DockPanel.Dock="Right" Content="Duplicar" ToolTip="Duplicar mapa actual" Padding="6,2" Margin="3,0,0,0" FontSize="10" Click="DuplicateMap_Click"/>
+                            <Button DockPanel.Dock="Right" Content="+" ToolTip="Crear nuevo mapa" Padding="7,2" FontSize="11" Click="NewMap_Click"/>
                             <TextBlock Text="MAPAS" FontSize="11" FontWeight="Bold" Foreground="#93a0b4" VerticalAlignment="Center"/>
                         </DockPanel>
                     </StackPanel>
@@ -236,14 +238,16 @@
                             <TextBlock Text="Diálogo / Nota" Foreground="#93a0b4" FontSize="10"/>
                             <TextBox x:Name="EntityDialog" Margin="0,3,0,6" TextChanged="EntityProperty_Changed"/>
 
+                            <TextBlock Text="Portal (mapa destino)" Foreground="#93a0b4" FontSize="10" ToolTip="Al interactuar con [E] carga este mapa"/>
+                            <ComboBox x:Name="EntityTargetMapBox" Margin="0,2,0,6" SelectionChanged="EntityProperty_Changed"/>
                             <UniformGrid Columns="2" Margin="0,0,0,4">
                                 <StackPanel Margin="0,0,4,0">
-                                    <TextBlock Text="Portal (TargetMap)" Foreground="#93a0b4" FontSize="10" ToolTip="Nombre del mapa destino en maps/ (sin .json)"/>
-                                    <TextBox x:Name="EntityTargetMapBox" Margin="0,2,0,0" TextChanged="EntityProperty_Changed"/>
+                                    <TextBlock Text="Patrulla (m)" Foreground="#93a0b4" FontSize="10" ToolTip="Distancia de patrulla para entidades enemy (0 = estático)"/>
+                                    <TextBox x:Name="EntityPatrolBox" Margin="0,2,0,0" LostFocus="EntityPosition_Changed"/>
                                 </StackPanel>
                                 <StackPanel Margin="4,0,0,0">
-                                    <TextBlock Text="Patrulla enemigo (m)" Foreground="#93a0b4" FontSize="10" ToolTip="Distancia de patrulla para entidades enemy (0 = estático)"/>
-                                    <TextBox x:Name="EntityPatrolBox" Margin="0,2,0,0" LostFocus="EntityPosition_Changed"/>
+                                    <TextBlock Text="Vel. patrulla (u/s)" Foreground="#93a0b4" FontSize="10" ToolTip="Velocidad del enemigo al patrullar"/>
+                                    <TextBox x:Name="EntityPatrolSpeedBox" Margin="0,2,0,0" LostFocus="EntityPosition_Changed"/>
                                 </StackPanel>
                             </UniformGrid>
 

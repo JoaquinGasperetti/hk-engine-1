@@ -17,6 +17,7 @@ public sealed class EnemyRuntimeState
     public double DirX { get; }
     public double DirZ { get; }
     public double PatrolDistance { get; }
+    public double PatrolSpeed { get; }
 
     public EnemyRuntimeState(EntityDocument entity)
     {
@@ -25,6 +26,7 @@ public sealed class EnemyRuntimeState
         X = entity.X;
         Z = entity.Y;
         PatrolDistance = Math.Max(0, entity.PatrolDistance);
+        PatrolSpeed = entity.PatrolSpeed > 0 ? Math.Clamp(entity.PatrolSpeed, 0.1, 20) : PlaySession.EnemyPatrolSpeed;
         var rad = entity.RotationY * Math.PI / 180.0;
         DirX = Math.Cos(rad);
         DirZ = Math.Sin(rad);
@@ -112,7 +114,7 @@ public sealed class PlaySession
         {
             if (state.PatrolDistance > 0.05)
             {
-                var step = EnemyPatrolSpeed * dt * state.Direction;
+                var step = state.PatrolSpeed * dt * state.Direction;
                 var nextX = state.X + state.DirX * step;
                 var nextZ = state.Z + state.DirZ * step;
                 var distFromOrigin = Math.Sqrt(

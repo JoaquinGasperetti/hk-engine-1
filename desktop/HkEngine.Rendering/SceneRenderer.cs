@@ -1,9 +1,9 @@
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
+using HelixToolkit.Maths;
 using HelixToolkit.SharpDX;
 using HelixToolkit.SharpDX.Assimp;
-using HelixToolkit.Maths;
 using HelixToolkit.Wpf.SharpDX;
 using HkEngine.Core;
 using SharpDX;

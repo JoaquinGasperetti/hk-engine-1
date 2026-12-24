@@ -122,4 +122,27 @@ public sealed class CoreTests
         var issues = MapValidator.Validate(map, null);
         Assert.Contains(issues, i => i.Message.Contains("Spawn", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void EnemyPatrol_UsesCustomSpeed()
+    {
+        var map = new MapDocument
+        {
+            Grid =
+            [
+                [1, 1, 1, 1, 1, 1, 1],
+                [1, 0, 0, 0, 0, 0, 1],
+                [1, 1, 1, 1, 1, 1, 1]
+            ],
+            Spawn = new SpawnDocument { X = 1.5, Y = 1.5 },
+            Entities =
+            [
+                new EntityDocument { Kind = "enemy", Label = "FastGuard", X = 3.5, Y = 1.5, RotationY = 0, PatrolDistance = 2.0, PatrolSpeed = 4.0 }
+            ]
+        };
+        var session = new PlaySession(map);
+        session.Update(0.25);
+        var pos = session.GetEntityPosition(map.Entities[0]);
+        Assert.True(pos.X > 4.4, $"Expected custom speed patrol to move > 4.4, got {pos.X}");
+    }
 }
