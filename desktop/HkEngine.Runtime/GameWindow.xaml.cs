@@ -157,8 +157,10 @@ public partial class GameWindow : Window
     private void StartLevel()
     {
         if (_map is null) return;
+        _timer.Stop();
         _paused = false;
         _mouseLook = false;
+        Mouse.Capture(null);
         _keys.Clear();
         PauseOverlay.Visibility = Visibility.Collapsed;
         DialogHud.Visibility = Visibility.Collapsed;
@@ -178,6 +180,8 @@ public partial class GameWindow : Window
         _scriptHost = scriptResult.Host;
         _scriptHost?.StartAll(_ => { });
 
+        Keyboard.ClearFocus();
+        Focus();
         _clock.Restart();
         _lastTimestamp = _clock.ElapsedTicks;
         _timer.Start();

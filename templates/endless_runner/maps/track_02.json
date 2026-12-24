@@ -362,7 +362,7 @@
     },
     {
       "enabled": true,
-      "kind": "enemy",
+      "kind": "prop",
       "x": 7.5,
       "y": 3.5,
       "label": "Obst\u00e1culo 1",
@@ -383,7 +383,7 @@
     },
     {
       "enabled": true,
-      "kind": "enemy",
+      "kind": "prop",
       "x": 13.5,
       "y": 3.5,
       "label": "Obst\u00e1culo 2",
@@ -404,7 +404,7 @@
     },
     {
       "enabled": true,
-      "kind": "enemy",
+      "kind": "prop",
       "x": 21.0,
       "y": 3.5,
       "label": "Obst\u00e1culo 3",
@@ -425,7 +425,7 @@
     },
     {
       "enabled": true,
-      "kind": "enemy",
+      "kind": "prop",
       "x": 29.0,
       "y": 3.5,
       "label": "Obst\u00e1culo 4",
@@ -446,7 +446,7 @@
     },
     {
       "enabled": true,
-      "kind": "enemy",
+      "kind": "prop",
       "x": 37.0,
       "y": 3.5,
       "label": "Obst\u00e1culo 5",

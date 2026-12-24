@@ -2,7 +2,7 @@
   "name": "Obst\u00e1culo Ne\u00f3n",
   "entity": {
     "enabled": true,
-    "kind": "enemy",
+    "kind": "prop",
     "label": "Obst\u00e1culo Ne\u00f3n",
     "dialog": "",
     "modelY": 0,

@@ -901,7 +901,11 @@ public partial class MainWindow : Window
             _audio.PlayLoop(projectRoot, _map.AmbientAudio);
             StartPlayScripts(projectRoot);
             UpdatePlayHud();
-            SetStatus("Modo prueba · WASD mover · Shift correr · E interactuar · Flechas o clic der. mirar · ESC volver");
+            Keyboard.ClearFocus();
+            Focus();
+            _gameClock.Restart();
+            _lastGameTimestamp = _gameClock.ElapsedTicks;
+            SetStatus("Modo prueba · WASD mover · Shift correr · E interactuar · Flechas o clic der. mirar · R reiniciar · ESC volver");
             LogInfo("Modo prueba iniciado.");
             UpdateGameCamera();
         }
@@ -944,6 +948,12 @@ public partial class MainWindow : Window
             if (e.Key == Key.Escape)
             {
                 PlayButton_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.R && !e.IsRepeat && _playSession?.IsPlayerCaught == true)
+            {
+                RestartPlayLevel();
                 e.Handled = true;
                 return;
             }
@@ -1023,6 +1033,34 @@ public partial class MainWindow : Window
         }
     }
 
+    private void RestartPlayLevel()
+    {
+        if (_map is null) return;
+        _gameTimer.Stop();
+        try
+        {
+            _pressedKeys.Clear();
+            _playMouseLook = false;
+            Mouse.Capture(null);
+            _playSession = new PlaySession(_map);
+            RenderScene();
+            var root = _projectFile is null ? null : Path.GetDirectoryName(_projectFile);
+            _audio.PlayLoop(root, _map.AmbientAudio);
+            StartPlayScripts(root);
+            UpdatePlayHud();
+            UpdateGameCamera();
+            Keyboard.ClearFocus();
+            Focus();
+            _gameClock.Restart();
+            _lastGameTimestamp = _gameClock.ElapsedTicks;
+            LogInfo($"[PLAY] Nivel reiniciado: {_map.Name}");
+        }
+        finally
+        {
+            if (_playing) _gameTimer.Start();
+        }
+    }
+
     private void LoadPlayPortalMap(string mapName)
     {
         if (_projectFile is null) return;
@@ -1041,8 +1079,12 @@ public partial class MainWindow : Window
             _editorMapBackup = _map;
             _editorMapFileBackup = _activeMapFile;
         }
+        _gameTimer.Stop();
         try
         {
+            _pressedKeys.Clear();
+            _playMouseLook = false;
+            Mouse.Capture(null);
             var nextMap = ProjectFiles.LoadMap(targetPath);
             _map = nextMap;
             _playSession = new PlaySession(nextMap);
@@ -1052,11 +1094,19 @@ public partial class MainWindow : Window
             StartPlayScripts(root);
             UpdatePlayHud();
             UpdateGameCamera();
+            Keyboard.ClearFocus();
+            Focus();
+            _gameClock.Restart();
+            _lastGameTimestamp = _gameClock.ElapsedTicks;
             LogInfo($"[PLAY] Mapa cargado: {nextMap.Name}");
         }
         catch (Exception ex)
         {
             _playSession?.ShowDialog("ERROR", $"No se pudo abrir '{clean}': {ex.Message}", 4.0);
+        }
+        finally
+        {
+            if (_playing) _gameTimer.Start();
         }
     }
 
