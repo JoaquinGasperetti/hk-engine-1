@@ -78,6 +78,11 @@ public partial class MainWindow : Window
         ".obj", ".fbx", ".gltf", ".glb", ".dae", ".stl"
     };
 
+    private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".bmp"
+    };
+
     private static readonly HashSet<string> AssetExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".obj", ".fbx", ".gltf", ".glb", ".dae", ".stl",
@@ -161,6 +166,7 @@ public partial class MainWindow : Window
             LightList.ItemsSource = null;
             LightList.ItemsSource = _map.Lighting.PointLights;
             SyncSpawnFields();
+            SyncSurfaceMaterialFields();
             SyncLightingFields();
             RenderScene();
             MarkDirty();
@@ -501,6 +507,7 @@ public partial class MainWindow : Window
             LightList.ItemsSource = _map.Lighting.PointLights;
             if (_map.Entities.Count > 0) EntityList.SelectedIndex = 0;
             SyncSpawnFields();
+            SyncSurfaceMaterialFields();
             SyncLightingFields();
             RenderScene();
             UpdateStatus();
@@ -539,7 +546,7 @@ public partial class MainWindow : Window
         const float floorThick = (float)SceneMetrics.FloorThickness;
 
         var floorBuilder = new MeshBuilder();
-        var floorMat = Material("#667386", 0.78f, 0.18f);
+        var floorMat = BuildSurfaceMaterial(_map.FloorMaterial);
         var wallModels = new Dictionary<int, MeshBuilder>();
         var wallColors = new Dictionary<int, string>
         {
@@ -569,7 +576,13 @@ public partial class MainWindow : Window
 
         AddMesh(floorBuilder, floorMat, true);
         foreach (var (cell, builder) in wallModels)
-            AddMesh(builder, Material(wallColors.GetValueOrDefault(cell, "#8995A3"), 0.82f, 0.22f), true);
+        {
+            var key = cell.ToString(CultureInfo.InvariantCulture);
+            var wallDoc = _map.WallMaterials.TryGetValue(key, out var wd)
+                ? wd
+                : new SurfaceMaterialDocument { Color = wallColors.GetValueOrDefault(cell, "#8995A3"), Metallic = 0.22, Roughness = 0.78 };
+            AddMesh(builder, BuildSurfaceMaterial(wallDoc), true);
+        }
 
         foreach (var entity in _map.Entities)
         {
@@ -1277,6 +1290,159 @@ public partial class MainWindow : Window
         _updatingInspector = false;
     }
 
+    private SurfaceMaterialDocument? GetSelectedSurfaceMaterial()
+    {
+        if (_map is null) return null;
+        if (SurfaceTargetBox.SelectedIndex <= 0)
+            return _map.FloorMaterial;
+        var key = SurfaceTargetBox.SelectedIndex.ToString(CultureInfo.InvariantCulture);
+        if (!_map.WallMaterials.TryGetValue(key, out var mat))
+        {
+            mat = new SurfaceMaterialDocument { Color = "#8995A3", Metallic = 0.22, Roughness = 0.78 };
+            _map.WallMaterials[key] = mat;
+        }
+        return mat;
+    }
+
+    private void SurfaceTargetBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => SyncSurfaceMaterialFields();
+
+    private void SyncSurfaceMaterialFields()
+    {
+        if (MatColorBox is null) return;
+        var mat = GetSelectedSurfaceMaterial();
+        _updatingInspector = true;
+        if (mat is not null)
+        {
+            MatColorBox.Text = mat.Color;
+            MatMetallicBox.Text = mat.Metallic.ToString("0.##", CultureInfo.InvariantCulture);
+            MatRoughnessBox.Text = mat.Roughness.ToString("0.##", CultureInfo.InvariantCulture);
+            MatAlbedoText.Text = string.IsNullOrWhiteSpace(mat.AlbedoMap) ? "Albedo: ninguno" : $"Albedo: {Path.GetFileName(mat.AlbedoMap)}";
+            MatNormalText.Text = string.IsNullOrWhiteSpace(mat.NormalMap) ? "Normal: ninguno" : $"Normal: {Path.GetFileName(mat.NormalMap)}";
+            MatRoughnessText.Text = string.IsNullOrWhiteSpace(mat.RoughnessMap) ? "Roughness: ninguno" : $"Roughness: {Path.GetFileName(mat.RoughnessMap)}";
+        }
+        _updatingInspector = false;
+    }
+
+    private void SurfaceMaterial_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_updatingInspector) return;
+        var mat = GetSelectedSurfaceMaterial();
+        if (mat is null) return;
+        if (!HexColorHelper.TryParseRgbHex(MatColorBox.Text, out var r, out var g, out var b))
+        {
+            SetStatus("Color de material inválido. Usá #RRGGBB.");
+            return;
+        }
+        RecordUndoSnapshot();
+        mat.Color = HexColorHelper.FormatRgbHex(r, g, b);
+        if (double.TryParse(MatMetallicBox.Text, CultureInfo.InvariantCulture, out var met)) mat.Metallic = Math.Clamp(met, 0, 1);
+        if (double.TryParse(MatRoughnessBox.Text, CultureInfo.InvariantCulture, out var rough)) mat.Roughness = Math.Clamp(rough, 0, 1);
+        RenderScene();
+        MarkDirty();
+    }
+
+    private void LoadAlbedo_Click(object sender, RoutedEventArgs e) => LoadSurfaceTexture("albedo");
+    private void LoadNormal_Click(object sender, RoutedEventArgs e) => LoadSurfaceTexture("normal");
+    private void LoadRoughness_Click(object sender, RoutedEventArgs e) => LoadSurfaceTexture("roughness");
+
+    private void ClearAlbedo_Click(object sender, RoutedEventArgs e) => ClearSurfaceTexture("albedo");
+    private void ClearNormal_Click(object sender, RoutedEventArgs e) => ClearSurfaceTexture("normal");
+    private void ClearRoughness_Click(object sender, RoutedEventArgs e) => ClearSurfaceTexture("roughness");
+
+    private void LoadSurfaceTexture(string slot)
+    {
+        if (_projectFile is null) { SetStatus("Abrí un proyecto antes de cargar texturas."); return; }
+        var mat = GetSelectedSurfaceMaterial();
+        if (mat is null) return;
+        var dialog = new OpenFileDialog
+        {
+            Filter = "Texturas|*.png;*.jpg;*.jpeg;*.bmp|Todos los archivos|*.*",
+            Title = $"Seleccionar textura ({slot})"
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        try
+        {
+            var projectRoot = Path.GetDirectoryName(_projectFile)!;
+            var targetDir = Path.Combine(projectRoot, "assets", "textures");
+            Directory.CreateDirectory(targetDir);
+            var target = Path.Combine(targetDir, Path.GetFileName(dialog.FileName));
+            File.Copy(dialog.FileName, target, true);
+            var rel = Path.GetRelativePath(projectRoot, target).Replace('\\', '/');
+            RecordUndoSnapshot();
+            SetSurfaceSlot(mat, slot, rel);
+            RefreshAssets();
+            SyncSurfaceMaterialFields();
+            RenderScene();
+            MarkDirty();
+            LogInfo($"Textura {slot} asignada: {rel}");
+        }
+        catch (Exception ex) { ShowError("No se pudo cargar la textura", ex); }
+    }
+
+    private void ClearSurfaceTexture(string slot)
+    {
+        var mat = GetSelectedSurfaceMaterial();
+        if (mat is null) return;
+        RecordUndoSnapshot();
+        SetSurfaceSlot(mat, slot, null);
+        SyncSurfaceMaterialFields();
+        RenderScene();
+        MarkDirty();
+    }
+
+    private static void SetSurfaceSlot(SurfaceMaterialDocument mat, string slot, string? relPath)
+    {
+        switch (slot)
+        {
+            case "albedo": mat.AlbedoMap = relPath; break;
+            case "normal": mat.NormalMap = relPath; break;
+            case "roughness": mat.RoughnessMap = relPath; break;
+        }
+    }
+
+    private PBRMaterial BuildSurfaceMaterial(SurfaceMaterialDocument doc)
+    {
+        var c = ParseColor(doc.Color);
+        var hasAlbedo = false;
+        var mat = new PBRMaterial
+        {
+            MetallicFactor = (float)Math.Clamp(doc.Metallic, 0, 1),
+            RoughnessFactor = (float)Math.Clamp(doc.Roughness, 0, 1),
+            RenderShadowMap = true
+        };
+        if (_projectFile is not null)
+        {
+            var root = Path.GetDirectoryName(_projectFile)!;
+            var albedo = TryLoadTexture(root, doc.AlbedoMap);
+            if (albedo is not null) { mat.AlbedoMap = albedo; hasAlbedo = true; }
+            var normal = TryLoadTexture(root, doc.NormalMap);
+            if (normal is not null) mat.NormalMap = normal;
+            var rough = TryLoadTexture(root, doc.RoughnessMap);
+            if (rough is not null) mat.RoughnessMetallicMap = rough;
+        }
+        mat.AlbedoColor = hasAlbedo
+            ? new Color4(1f, 1f, 1f, 1f)
+            : new Color4(c.R / 255f, c.G / 255f, c.B / 255f, 1f);
+        return mat;
+    }
+
+    private TextureModel? TryLoadTexture(string projectRoot, string? relPath)
+    {
+        if (string.IsNullOrWhiteSpace(relPath)) return null;
+        var full = Path.GetFullPath(Path.Combine(projectRoot, relPath.Replace('/', Path.DirectorySeparatorChar)));
+        if (!File.Exists(full)) return null;
+        try
+        {
+            var bytes = File.ReadAllBytes(full);
+            return TextureModel.Create(new MemoryStream(bytes));
+        }
+        catch (Exception ex)
+        {
+            LogWarn($"No se pudo leer la textura '{relPath}': {ex.Message}");
+            return null;
+        }
+    }
+
     private static PBRMaterial Material(string hex, float diffuse = 0.85f, float metallic = 0.05f, bool emissive = false)
     {
         var c = ParseColor(hex);
@@ -1584,9 +1750,21 @@ public partial class MainWindow : Window
     private void AssignSelectedAsset()
     {
         if (AssetList.SelectedItem is not AssetEntry asset) return;
+        if (ImageExtensions.Contains(asset.Extension))
+        {
+            var mat = GetSelectedSurfaceMaterial();
+            if (mat is null) return;
+            RecordUndoSnapshot();
+            mat.AlbedoMap = asset.RelativePath;
+            SyncSurfaceMaterialFields();
+            RenderScene();
+            MarkDirty();
+            LogInfo($"Textura Albedo asignada: {asset.RelativePath}");
+            return;
+        }
         if (!ModelExtensions.Contains(asset.Extension))
         {
-            SetStatus("Solo los modelos 3D (.fbx, .obj, .gltf, .glb, .dae, .stl) pueden asignarse a una entidad.");
+            SetStatus("Solo los modelos 3D o imágenes (.png, .jpg, .bmp) pueden asignarse.");
             return;
         }
         if (EntityList.SelectedItem is not EntityDocument entity)

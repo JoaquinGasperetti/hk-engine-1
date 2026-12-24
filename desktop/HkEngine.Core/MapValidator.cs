@@ -46,6 +46,27 @@ public static class MapValidator
                 issues.Add(new(LogLevel.Warn, "Hay una luz puntual con alcance <= 0."));
         }
 
+        if (!string.IsNullOrWhiteSpace(projectRoot))
+        {
+            CheckTexture(issues, projectRoot, "Suelo", "Albedo", map.FloorMaterial.AlbedoMap);
+            CheckTexture(issues, projectRoot, "Suelo", "Normal", map.FloorMaterial.NormalMap);
+            CheckTexture(issues, projectRoot, "Suelo", "Roughness", map.FloorMaterial.RoughnessMap);
+            foreach (var (key, mat) in map.WallMaterials)
+            {
+                CheckTexture(issues, projectRoot, $"Muro {key}", "Albedo", mat.AlbedoMap);
+                CheckTexture(issues, projectRoot, $"Muro {key}", "Normal", mat.NormalMap);
+                CheckTexture(issues, projectRoot, $"Muro {key}", "Roughness", mat.RoughnessMap);
+            }
+        }
+
         return issues;
+    }
+
+    private static void CheckTexture(List<ValidationIssue> issues, string projectRoot, string surface, string slot, string? relPath)
+    {
+        if (string.IsNullOrWhiteSpace(relPath)) return;
+        var full = Path.GetFullPath(Path.Combine(projectRoot, relPath.Replace('/', Path.DirectorySeparatorChar)));
+        if (!File.Exists(full))
+            issues.Add(new(LogLevel.Error, $"{surface} ({slot}): no existe la textura '{relPath}'."));
     }
 }

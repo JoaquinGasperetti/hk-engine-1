@@ -22,7 +22,19 @@ public sealed class MapDocument
     public List<List<int>> Grid { get; set; } = [];
     public List<EntityDocument> Entities { get; set; } = [];
     public LightingDocument Lighting { get; set; } = new();
+    public SurfaceMaterialDocument FloorMaterial { get; set; } = new() { Color = "#667386", Metallic = 0.18, Roughness = 0.78 };
+    public Dictionary<string, SurfaceMaterialDocument> WallMaterials { get; set; } = new();
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
+public sealed class SurfaceMaterialDocument
+{
+    public string Color { get; set; } = "#8995A3";
+    public string? AlbedoMap { get; set; }
+    public string? NormalMap { get; set; }
+    public string? RoughnessMap { get; set; }
+    public double Metallic { get; set; } = 0.15;
+    public double Roughness { get; set; } = 0.78;
 }
 
 public sealed class SpawnDocument
@@ -128,6 +140,21 @@ public static class ProjectFiles
         map.Entities ??= [];
         map.Lighting ??= new();
         map.Lighting.PointLights ??= [];
+        map.FloorMaterial ??= new() { Color = "#667386", Metallic = 0.18, Roughness = 0.78 };
+        map.WallMaterials ??= new();
+        var defaultWalls = new Dictionary<string, string>
+        {
+            ["1"] = "#8995A3",
+            ["2"] = "#986846",
+            ["3"] = "#8C3445",
+            ["4"] = "#3CA874",
+            ["5"] = "#A48E4E"
+        };
+        foreach (var (key, color) in defaultWalls)
+        {
+            if (!map.WallMaterials.ContainsKey(key))
+                map.WallMaterials[key] = new SurfaceMaterialDocument { Color = color, Metallic = 0.22, Roughness = 0.78 };
+        }
     }
 
     public static void SaveMap(string file, MapDocument map) =>

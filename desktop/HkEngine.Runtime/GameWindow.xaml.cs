@@ -197,9 +197,15 @@ public partial class GameWindow : Window
             }
         }
 
-        AddMesh(floorBuilder, Material("#667386", 0.78f, 0.18f), true);
+        AddMesh(floorBuilder, BuildSurfaceMaterial(root, _map.FloorMaterial), true);
         foreach (var (cell, builder) in wallModels)
-            AddMesh(builder, Material(wallColors.GetValueOrDefault(cell, "#8995A3"), 0.82f, 0.22f), true);
+        {
+            var key = cell.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var wallDoc = _map.WallMaterials.TryGetValue(key, out var wd)
+                ? wd
+                : new SurfaceMaterialDocument { Color = wallColors.GetValueOrDefault(cell, "#8995A3"), Metallic = 0.22, Roughness = 0.78 };
+            AddMesh(builder, BuildSurfaceMaterial(root, wallDoc), true);
+        }
 
         foreach (var entity in _map.Entities)
         {
@@ -303,6 +309,37 @@ public partial class GameWindow : Window
                 new TranslateTransform3D(SceneMetrics.GridToWorld(entity.X), entity.ModelY, SceneMetrics.GridToWorld(entity.Y))
             }
         };
+    }
+
+    private static PBRMaterial BuildSurfaceMaterial(string projectRoot, SurfaceMaterialDocument doc)
+    {
+        var c = ParseColor(doc.Color);
+        var hasAlbedo = false;
+        var mat = new PBRMaterial
+        {
+            MetallicFactor = (float)Math.Clamp(doc.Metallic, 0, 1),
+            RoughnessFactor = (float)Math.Clamp(doc.Roughness, 0, 1),
+            RenderShadowMap = true
+        };
+        var albedo = TryLoadTexture(projectRoot, doc.AlbedoMap);
+        if (albedo is not null) { mat.AlbedoMap = albedo; hasAlbedo = true; }
+        var normal = TryLoadTexture(projectRoot, doc.NormalMap);
+        if (normal is not null) mat.NormalMap = normal;
+        var rough = TryLoadTexture(projectRoot, doc.RoughnessMap);
+        if (rough is not null) mat.RoughnessMetallicMap = rough;
+        mat.AlbedoColor = hasAlbedo
+            ? new Color4(1f, 1f, 1f, 1f)
+            : new Color4(c.R / 255f, c.G / 255f, c.B / 255f, 1f);
+        return mat;
+    }
+
+    private static TextureModel? TryLoadTexture(string projectRoot, string? relPath)
+    {
+        if (string.IsNullOrWhiteSpace(relPath)) return null;
+        var full = Path.GetFullPath(Path.Combine(projectRoot, relPath.Replace('/', Path.DirectorySeparatorChar)));
+        if (!File.Exists(full)) return null;
+        try { return TextureModel.Create(new MemoryStream(File.ReadAllBytes(full))); }
+        catch { return null; }
     }
 
     private static PBRMaterial Material(string hex, float diffuse = 0.85f, float metallic = 0.05f, bool emissive = false)
