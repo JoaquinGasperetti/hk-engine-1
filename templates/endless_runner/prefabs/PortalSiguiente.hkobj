@@ -1,0 +1,15 @@
+{
+  "name": "Portal Siguiente",
+  "entity": {
+    "enabled": true,
+    "kind": "prop",
+    "label": "Portal Siguiente",
+    "dialog": "",
+    "modelY": 0,
+    "modelScale": 0.9,
+    "rotationY": 0,
+    "targetMap": "track_02",
+    "patrolDistance": 0,
+    "patrolSpeed": 1.5
+  }
+}

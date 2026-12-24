@@ -1,0 +1,9 @@
+{
+  "name": "Neon Runner",
+  "author": "HK Entertainment",
+  "genre": "Endless Runner",
+  "version": "1.0",
+  "startMap": "track_01",
+  "platform": "windows",
+  "renderer": "directx11"
+}

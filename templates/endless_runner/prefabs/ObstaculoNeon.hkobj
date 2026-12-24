@@ -1,0 +1,22 @@
+{
+  "name": "Obst\u00e1culo Ne\u00f3n",
+  "entity": {
+    "enabled": true,
+    "kind": "enemy",
+    "label": "Obst\u00e1culo Ne\u00f3n",
+    "dialog": "",
+    "modelY": 0,
+    "modelScale": 0.65,
+    "rotationY": 0,
+    "patrolDistance": 0,
+    "patrolSpeed": 1.5,
+    "script": "scripts/ObstaculoMovil.cs",
+    "scriptProperties": {
+      "Amplitud": "1.65",
+      "Velocidad": "2.2",
+      "RangoChoque": "0.65",
+      "RespawnX": "2.0",
+      "RespawnZ": "3.5"
+    }
+  }
+}

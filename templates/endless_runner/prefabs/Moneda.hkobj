@@ -1,0 +1,21 @@
+{
+  "name": "Moneda",
+  "entity": {
+    "enabled": true,
+    "kind": "item",
+    "label": "Moneda",
+    "dialog": "",
+    "modelY": 0.35,
+    "modelScale": 0.35,
+    "rotationY": 0,
+    "patrolDistance": 0,
+    "patrolSpeed": 1.5,
+    "script": "scripts/MonedaGiratoria.cs",
+    "scriptProperties": {
+      "VelocidadGiro": "150",
+      "AlturaBase": "0.35",
+      "AmplitudFlotacion": "0.22",
+      "RangoRecoger": "0.85"
+    }
+  }
+}
