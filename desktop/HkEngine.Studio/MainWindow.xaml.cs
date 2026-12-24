@@ -114,6 +114,12 @@ public partial class MainWindow : Window
         SceneViewport.ShowFrameRate = true;
         PreviewKeyDown += Window_PreviewKeyDown;
         PreviewKeyUp += Window_PreviewKeyUp;
+        Deactivated += (_, _) =>
+        {
+            _pressedKeys.Clear();
+            _editorKeys.Clear();
+            _playMouseLook = false;
+        };
         Closing += Window_Closing;
         _editorClock.Start();
         _lastEditorTimestamp = _editorClock.ElapsedTicks;
@@ -234,9 +240,9 @@ public partial class MainWindow : Window
 
     private void UpdateEditorFlycam(WpfPerspectiveCamera camera, double dt)
     {
-        var forward = (_editorKeys.Contains(Key.W) ? 1 : 0) - (_editorKeys.Contains(Key.S) ? 1 : 0);
-        var strafe = (_editorKeys.Contains(Key.D) ? 1 : 0) - (_editorKeys.Contains(Key.A) ? 1 : 0);
-        var vertical = (_editorKeys.Contains(Key.E) ? 1 : 0) - (_editorKeys.Contains(Key.Q) ? 1 : 0);
+        var forward = (Keyboard.IsKeyDown(Key.W) ? 1 : 0) - (Keyboard.IsKeyDown(Key.S) ? 1 : 0);
+        var strafe = (Keyboard.IsKeyDown(Key.D) ? 1 : 0) - (Keyboard.IsKeyDown(Key.A) ? 1 : 0);
+        var vertical = (Keyboard.IsKeyDown(Key.E) ? 1 : 0) - (Keyboard.IsKeyDown(Key.Q) ? 1 : 0);
         if (forward == 0 && strafe == 0 && vertical == 0) return;
 
         var look = camera.LookDirection;
@@ -888,6 +894,7 @@ public partial class MainWindow : Window
             PlayButton.Content = "■ Detener";
             PlayButton.Background = new SolidColorBrush(MediaColor.FromRgb(130, 45, 50));
             _gameTimer.Start();
+            Keyboard.ClearFocus();
             Focus();
             UpdateGizmo();
             var projectRoot = _projectFile is null ? null : Path.GetDirectoryName(_projectFile);
@@ -947,6 +954,7 @@ public partial class MainWindow : Window
                 return;
             }
             if (!GameplayKeys.Contains(e.Key)) return;
+            if (Keyboard.FocusedElement is TextBox) Keyboard.ClearFocus();
             _pressedKeys.Add(e.Key);
             e.Handled = true;
             return;
@@ -1075,40 +1083,8 @@ public partial class MainWindow : Window
 
         if (!string.IsNullOrWhiteSpace(result.NextMap) && _projectFile is not null)
         {
-            var clean = result.NextMap.Trim();
-            if (clean.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-                clean = clean[..^5];
-            var root = Path.GetDirectoryName(_projectFile)!;
-            var targetPath = Path.Combine(root, "maps", clean + ".json");
-            if (File.Exists(targetPath))
-            {
-                if (_editorMapBackup is null)
-                {
-                    _editorMapBackup = _map;
-                    _editorMapFileBackup = _activeMapFile;
-                }
-                try
-                {
-                    var nextMap = ProjectFiles.LoadMap(targetPath);
-                    _map = nextMap;
-                    _playSession = new PlaySession(nextMap);
-                    ViewportSceneName.Text = $"{nextMap.Name} (portal)";
-                    RenderScene();
-                    _audio.PlayLoop(root, nextMap.AmbientAudio);
-                    UpdatePlayHud();
-                    UpdateGameCamera();
-                    LogInfo($"[PLAY] Portal cargado: {nextMap.Name}");
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    _playSession.ShowDialog("ERROR", $"No se pudo abrir '{clean}': {ex.Message}", 4.0);
-                }
-            }
-            else
-            {
-                _playSession.ShowDialog("PORTAL", $"No se encontró maps/{clean}.json.", 3.5);
-            }
+            LoadPlayPortalMap(result.NextMap);
+            return;
         }
 
         if (result.CollectedItem is not null && _entityModels.TryGetValue(result.CollectedItem, out var collectedModel))
@@ -1162,14 +1138,15 @@ public partial class MainWindow : Window
         _lastGameTimestamp = timestamp;
         if (!_playSession.IsPlayerCaught)
         {
-            var sprint = _pressedKeys.Contains(Key.LeftShift) || _pressedKeys.Contains(Key.RightShift);
+            var isFocused = IsActive;
+            var sprint = isFocused && (Keyboard.IsKeyDown(Key.LeftShift) || Keyboard.IsKeyDown(Key.RightShift));
             var speed = sprint ? 6.2 : 3.8;
-            if (_pressedKeys.Contains(Key.Left)) _playSession.PlayerYaw -= 1.8 * dt;
-            if (_pressedKeys.Contains(Key.Right)) _playSession.PlayerYaw += 1.8 * dt;
-            if (_pressedKeys.Contains(Key.Up)) _playSession.PlayerPitch = Math.Clamp(_playSession.PlayerPitch + 1.4 * dt, -1.1, 1.1);
-            if (_pressedKeys.Contains(Key.Down)) _playSession.PlayerPitch = Math.Clamp(_playSession.PlayerPitch - 1.4 * dt, -1.1, 1.1);
-            var forward = (_pressedKeys.Contains(Key.W) ? 1 : 0) - (_pressedKeys.Contains(Key.S) ? 1 : 0);
-            var strafe = (_pressedKeys.Contains(Key.D) ? 1 : 0) - (_pressedKeys.Contains(Key.A) ? 1 : 0);
+            if (isFocused && Keyboard.IsKeyDown(Key.Left)) _playSession.PlayerYaw -= 1.8 * dt;
+            if (isFocused && Keyboard.IsKeyDown(Key.Right)) _playSession.PlayerYaw += 1.8 * dt;
+            if (isFocused && Keyboard.IsKeyDown(Key.Up)) _playSession.PlayerPitch = Math.Clamp(_playSession.PlayerPitch + 1.4 * dt, -1.1, 1.1);
+            if (isFocused && Keyboard.IsKeyDown(Key.Down)) _playSession.PlayerPitch = Math.Clamp(_playSession.PlayerPitch - 1.4 * dt, -1.1, 1.1);
+            var forward = isFocused ? ((Keyboard.IsKeyDown(Key.W) ? 1 : 0) - (Keyboard.IsKeyDown(Key.S) ? 1 : 0)) : 0;
+            var strafe = isFocused ? ((Keyboard.IsKeyDown(Key.D) ? 1 : 0) - (Keyboard.IsKeyDown(Key.A) ? 1 : 0)) : 0;
             var length = Math.Sqrt(forward * forward + strafe * strafe);
             if (length > 0)
             {

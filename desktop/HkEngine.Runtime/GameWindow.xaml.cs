@@ -50,6 +50,12 @@ public partial class GameWindow : Window
 
         PreviewKeyDown += OnPreviewKeyDown;
         PreviewKeyUp += OnPreviewKeyUp;
+        Deactivated += (_, _) =>
+        {
+            _keys.Clear();
+            _mouseLook = false;
+            Mouse.Capture(null);
+        };
         _timer.Tick += (_, _) => Tick();
         Closed += (_, _) =>
         {
@@ -348,15 +354,16 @@ public partial class GameWindow : Window
 
         if (!_session.IsPlayerCaught)
         {
-            var sprint = _keys.Contains(Key.LeftShift) || _keys.Contains(Key.RightShift);
+            var isFocused = IsActive;
+            var sprint = isFocused && (Keyboard.IsKeyDown(Key.LeftShift) || Keyboard.IsKeyDown(Key.RightShift));
             var speed = sprint ? 6.2 : 3.8;
-            if (_keys.Contains(Key.Left)) _session.PlayerYaw -= 1.8 * dt;
-            if (_keys.Contains(Key.Right)) _session.PlayerYaw += 1.8 * dt;
-            if (_keys.Contains(Key.Up)) _session.PlayerPitch = Math.Clamp(_session.PlayerPitch + 1.4 * dt, -1.1, 1.1);
-            if (_keys.Contains(Key.Down)) _session.PlayerPitch = Math.Clamp(_session.PlayerPitch - 1.4 * dt, -1.1, 1.1);
+            if (isFocused && Keyboard.IsKeyDown(Key.Left)) _session.PlayerYaw -= 1.8 * dt;
+            if (isFocused && Keyboard.IsKeyDown(Key.Right)) _session.PlayerYaw += 1.8 * dt;
+            if (isFocused && Keyboard.IsKeyDown(Key.Up)) _session.PlayerPitch = Math.Clamp(_session.PlayerPitch + 1.4 * dt, -1.1, 1.1);
+            if (isFocused && Keyboard.IsKeyDown(Key.Down)) _session.PlayerPitch = Math.Clamp(_session.PlayerPitch - 1.4 * dt, -1.1, 1.1);
 
-            var forward = (_keys.Contains(Key.W) ? 1 : 0) - (_keys.Contains(Key.S) ? 1 : 0);
-            var strafe = (_keys.Contains(Key.D) ? 1 : 0) - (_keys.Contains(Key.A) ? 1 : 0);
+            var forward = isFocused ? ((Keyboard.IsKeyDown(Key.W) ? 1 : 0) - (Keyboard.IsKeyDown(Key.S) ? 1 : 0)) : 0;
+            var strafe = isFocused ? ((Keyboard.IsKeyDown(Key.D) ? 1 : 0) - (Keyboard.IsKeyDown(Key.A) ? 1 : 0)) : 0;
             var len = Math.Sqrt(forward * forward + strafe * strafe);
             if (len > 0)
             {
